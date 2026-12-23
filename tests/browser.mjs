@@ -1,0 +1,123 @@
+// Сквозная проверка сайта в headless Chromium.
+// npm i @sparticuz/chromium puppeteer-core; затем: node tests/browser.mjs <папка с test.ies и test.dxf>
+import { createRequire } from 'module';
+import path from 'path';
+import fs from 'fs';
+const require = createRequire(path.resolve(process.argv[2], 'x.js'));
+const chromium = (await import(require.resolve('@sparticuz/chromium'))).default;
+const puppeteer = (await import(require.resolve('puppeteer-core'))).default;
+const dir = path.resolve(process.argv[2]), site = new URL('../docs/index.html', import.meta.url).href;
+const b = await puppeteer.launch({ executablePath: await chromium.executablePath(), args: chromium.args, headless: true });
+const pg = await b.newPage(), errors = [];
+pg.on('pageerror', e => errors.push(e.message));
+pg.on('console', m => m.type() === 'error' && errors.push(m.text()));
+await pg.setViewport({ width: 1366, height: 800 });
+await pg.goto(site);
+let failed = 0;
+const check = (name, ok, info = '') => { console.log((ok ? 'OK   ' : 'FAIL ') + name + ' ' + info); if (!ok) failed++; };
+const ev = s => pg.evaluate(s);
+const wait = (s, t = 30000) => pg.waitForFunction(s, { timeout: t });
+const idle = () => wait('!busy && !!current()');
+const shot = n => pg.screenshot({ path: path.join(dir, n + '.png') });
+const click = s => pg.click(s);
+const set = (sel, value) => pg.$eval(sel, (e, v) => { e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, value);
+const upload = async (btn, file) => { const [chooser] = await Promise.all([pg.waitForFileChooser(), click(btn)]); await chooser.accept([file]); };
+const world = async (x, y) => { const p = await ev(`toS(V(${x},${y}))`), r = await (await pg.$('#cv')).boundingBox(); return [r.x + p[0], r.y + p[1]]; };
+const tap = async (x, y) => pg.mouse.click(...await world(x, y));
+
+await idle();
+await click('[data-act=auto]'); await wait('!busy && A().fixtures.length > 0'); await idle();
+check('расстановка по нормам', await ev('current().result.ok'), await ev('A().fixtures.length + " шт, " + Math.round(current().result.average) + " лк"'));
+await shot('1-lux');
+
+const before = await ev('current().result.average');
+await click('[data-tool=object]'); await ev('view="plan";ui();fit()');
+await tap(0.3, 0.3); await tap(4, 3.5); await idle();
+check('объект даёт тень и имеет освещённость граней', await ev(`current().result.average < ${before} && current().result.objects.length > 0`));
+await click('[data-act=delsel]'); await idle();
+check('объект удаляется', await ev('A().obstacles.length === 0'));
+
+await click('[data-tool=select]');
+const f0 = await ev('({...A().fixtures[0].position})');
+const from = await world(f0.x, f0.y), to = await world(f0.x + .7, f0.y + .4);
+await pg.mouse.move(...from); await pg.mouse.down(); await pg.mouse.move(...to, { steps: 4 }); await pg.mouse.up(); await idle();
+check('перетаскивание светильника', await ev(`Math.abs(A().fixtures[0].position.x - ${f0.x} - .7) < .05`));
+await click('#undo'); await idle();
+check('отмена', await ev(`Math.abs(A().fixtures[0].position.x - ${f0.x}) < 1e-6`));
+
+await set('[data-p=length]', '9'); await idle();
+check('изменение размеров пересчитывает', await ev('A().length === 9 && current().result.average > 0'));
+
+await click('[data-tab=project]'); await set('[data-pr=client]', 'ТОО <Тест>'); await click('[data-tab=plan]'); await click('[data-tab=project]');
+check('данные заказчика сохраняются', await ev('document.querySelector("[data-pr=client]").value === "ТОО <Тест>"'));
+
+await click('[data-tab=catalog]'); await upload('[data-act=ies]', path.join(dir, 'test.ies')); await wait('library.length === 7');
+check('загрузка IES', await ev('A().luminaire === "test.ies"'));
+await set('[data-price="6"]', '12000');
+await click('[data-tab=plan]'); await idle();
+await click('[data-act=pick]'); await wait('!!picks && !busy', 90000);
+const n = await ev('picks.length');
+check('подбор оборудования', n >= 2 && await ev('picks[0].result.ok'), n + ' вариантов');
+await shot('2-pick');
+await click('[data-pick="0"]'); await idle();
+check('вариант применяется', await ev('current().result.ok'));
+
+await upload('[data-act=dxf]', path.join(dir, 'test.dxf')); await wait('A().underlay.lines.length > 0');
+await click('[data-contour="0"]'); await idle();
+check('DXF: Г-образный контур', await ev('Math.abs(LC.planArea(A()) - 48) < 1e-6'), await ev('LC.planArea(A()).toFixed(1)'));
+await click('[data-act=auto]'); await wait('!busy && A().fixtures.length > 0'); await idle();
+check('Г-образное: светильники внутри', await ev('A().fixtures.every(f => LC.inside(A().outline, f.position.x, f.position.y))'));
+await set('[data-p=roof]', '2'); await idle();
+check('двускатная крыша', await ev('A().roof === 2 && current().result.average > 0'));
+await click('[data-v="3dlux"]'); await shot('3-3d');
+await click('[data-v=plan]');
+
+const count = await ev('project.areas.length');
+await click('[data-tool=poly]'); await ev('fit()');
+for (const [x, y] of [[0, 0], [5, 5], [5, 0], [0, 5]]) await tap(x, y);
+await pg.keyboard.press('Enter');
+check('перекрученный контур отклоняется', await ev('Math.abs(LC.planArea(A()) - 48) < 1e-6 && /пересек/.test(document.querySelector("#msg").textContent)'));
+await ev('setTool("select")');
+
+await click('[data-act=copy]'); await idle();
+check('копирование помещения', await ev(`project.areas.length === ${count + 1}`));
+await click('[data-act=delarea]'); await idle();
+check('удаление помещения', await ev(`project.areas.length === ${count}`));
+
+await set('#add', await ev('String(LC.NORMS.findIndex(n => n.name === "Футбол, класс II"))')); await idle();
+await click('[data-act=auto]'); await wait('!busy && A().fixtures.length > 0', 90000); await idle();
+check('футбольное поле с мачтами', await ev('current().result.ok'), await ev('A().fixtures.length + " шт"'));
+await click('[data-v="3dlux"]'); await shot('4-field');
+
+await click('[data-tab=plan]'); await set('#add', '0'); await idle(); await click('[data-v=plan]');
+fs.writeFileSync(path.join(dir, 'plan.png'), Buffer.from((await ev(`(() => { const c = document.createElement('canvas'); c.width = 800; c.height = 600; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,800,600); x.strokeRect(100,100,500,300); return c.toDataURL(); })()`)).split(',')[1], 'base64'));
+await upload('[data-act=plan]', path.join(dir, 'plan.png')); await wait('!!A().underlay.image && tool === "calibrate"');
+await ev('fit()'); await tap(1, 1); await tap(3, 1); await set('#dist', '10');
+const mpp = await ev('A().underlay.mpp'); await click('[data-act=calibrate]');
+check('план картинкой и масштаб по двум точкам', await ev(`Math.abs(A().underlay.mpp / ${mpp} - 5) < .05`));
+await click('[data-tool=rect]'); await ev('fit()');
+let c = await ev('toW(W()/2 - 100, H()/2 - 60)'); await tap(c.x, c.y); c = await ev('toW(W()/2 + 100, H()/2 + 60)'); await tap(c.x, c.y); await idle();
+check('обводка комнаты по плану', await ev('LC.planArea(A()) > 1 && !!A().underlay.image'));
+await click('[data-tool=lamp]'); await tap(await ev('A().length/2'), await ev('A().width/2')); await idle();
+check('светильник вручную', await ev('A().fixtures.length === 1 && current().result.max > 0'));
+await ev('A().fixtures.length'); await click('[data-tool=erase]'); await tap(await ev('A().length/2'), await ev('A().width/2')); await idle();
+check('удаление светильника щелчком', await ev('A().fixtures.length === 0'));
+const saved = await ev('JSON.stringify(project)'), rooms = await ev('project.areas.length');
+fs.writeFileSync(path.join(dir, 'saved.json'), saved);
+await click('#new'); await idle(); await upload('#open', path.join(dir, 'saved.json')); await wait(`project.areas.length === ${rooms}`);
+check('сохранение и открытие файла', await ev('project.client === "ТОО <Тест>" && project.files.length === 1'));
+await click('[data-tab=report]');
+check('отчёт со спецификацией', await ev('/Спецификация/.test(page.innerHTML || document.querySelector("#page").innerHTML) && !/NaN|undefined/.test(document.querySelector("#page").innerText)'));
+await shot('5-report');
+
+const state = await ev('JSON.stringify([project.areas.length, project.client, project.files.length])');
+await pg.reload(); await wait('!!project');
+check('проект переживает обновление страницы', await ev(`JSON.stringify([project.areas.length, project.client, project.files.length]) === ${JSON.stringify(state)}`));
+check('проект проходит повторное открытие', await ev('JSON.stringify(sanitize(JSON.parse(JSON.stringify(project))).areas.map(a => a.fixtures.length)) === JSON.stringify(project.areas.map(a => a.fixtures.length))'));
+await pg.setViewport({ width: 390, height: 800, hasTouch: true }); await pg.reload(); await wait('!!project'); await idle(); await ev('fit()');
+check('экран телефона: чертёж во всю ширину', await ev('W() > 380 && document.documentElement.scrollWidth <= 391'));
+await shot('6-phone');
+check('нет ошибок в консоли', errors.length === 0, errors.join(' | '));
+console.log(failed ? 'Ошибок: ' + failed : 'Все проверки пройдены');
+await b.close();
+process.exit(failed ? 1 : 0);

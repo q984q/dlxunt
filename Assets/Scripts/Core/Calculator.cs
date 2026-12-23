@@ -329,7 +329,7 @@ namespace LightCalc
                     r.min = Math.Min(r.min, e);
                     r.max = Math.Max(r.max, e);
                 }
-            if (count == 0) throw new ArgumentException("Внутри контура нет расчётных точек");
+            if (count == 0) throw new ArgumentException("Нет расчётных точек: объекты закрывают всю расчётную плоскость или контур слишком мал");
             r.average = sum / count;
             foreach (var o in area.obstacles) Measure(o, r);
             r.uniformity = r.average > 0 ? r.min / r.average : 0;

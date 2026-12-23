@@ -20,8 +20,9 @@ static class Program
         Check(name, Math.Abs(got - want) <= Math.Abs(want) * rel + 1e-9, $"получено {got:0.###}, ожидалось {want:0.###}");
     }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "dump") { foreach (var line in Dump.Lines()) Console.WriteLine(line); return 0; }
         var lamb = Luminaire.Cosine("L", 1000, 10, 1, 0.1, 0.1);
         Near("поток ламбертовского источника", lamb.IntegratedFlux(), 1000, 0.002);
 
