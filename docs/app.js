@@ -1,7 +1,7 @@
 'use strict';
 const $ = q => document.querySelector(q), cv = $('#cv'), g = cv.getContext('2d');
 const V = LC.V, KEY = 'lightcalc.v1';
-const TABS = [['project', '1. Проект'], ['plan', '2. Чертёж и расчёт'], ['catalog', '3. Светильники'], ['report', '4. Отчёт']];
+const TABS = [['project', '1. Проект'], ['plan', '2. Чертёж и расчёт'], ['catalog', '3. Светильники'], ['report', '4. Отчёт'], ['offer', '5. Предложение']];
 const TOOLS = [['select', '⬚', 'Выбор', 'v'], ['pan', '✥', 'Двигать', 'h'], ['rect', '▭', 'Комната', 'r'], ['poly', '⬠', 'Контур', 'p'], ['object', '▣', 'Объект', 'o'], ['lamp', '✳', 'Свет', 'l'], ['ruler', '↔', 'Линейка', 'm'], ['erase', '⌫', 'Удалить', 'e']];
 const HELP = { select: 'Щёлкните или тяните светильник/объект. Delete — удалить. Пустое место тянет план.', pan: 'Тяните план. Колесо — масштаб.', rect: 'Два противоположных угла — новый контур этого помещения.', poly: 'Щёлкайте по углам по порядку. Enter или щелчок по первой точке — замкнуть. Shift — ровные стены.', object: 'Два противоположных угла объекта (стеллаж, стол, здание).', lamp: 'Щёлкните, чтобы поставить светильник.', ruler: 'Две точки — расстояние.', erase: 'Щёлкните по светильнику или объекту.', calibrate: 'Отметьте на плане две точки с известным расстоянием.' };
 
@@ -25,6 +25,7 @@ function sanitize(p) {
   const pt = q => V(n(q?.x, 0), n(q?.y, 0), n(q?.z, 0));
   const out = { name: str(p.name), client: str(p.client), address: str(p.address), author: str(p.author), prices: {}, files: [] };
   for (const k in p.prices || {}) out.prices[k] = n(p.prices[k], 0);
+  if (p.offer) out.offer = cleanOffer(p.offer);
   out.files = (p.files || []).map(f => ({ name: str(f.name), text: str(f.text) }));
   out.areas = p.areas.map(a => {
     const d = LC.createArea(LC.NORMS[0]);
@@ -40,7 +41,8 @@ function sanitize(p) {
 }
 function loadLibrary() {
   library = LC.samples();
-  for (const f of project.files) {
+  const own = catalog().files.filter(f => !project.files.some(p => p.name === f.name));
+  for (const f of own.concat(project.files)) {
     try { const l = LC.parsePhotometry(f.name, f.text); library = library.filter(x => x.name !== l.name).concat(l); }
     catch (e) { say(f.name + ': ' + e.message); }
   }
@@ -59,10 +61,15 @@ function travel(from, to) {
   project = s.project; cur = clamp(s.cur, 0, project.areas.length - 1);
   sel = null; draft = []; picks = null; loadLibrary(); changed();
 }
-function changed() { store(); ui(); }
+function embed() {
+  const used = new Set(project.areas.flatMap(a => [a.luminaire, ...a.fixtures.map(f => f.luminaire)]));
+  for (const f of catalog().files) if (used.has(f.name) && !project.files.some(p => p.name === f.name)) project.files.push(f);
+  for (const name of used) if (!(name in project.prices) && catalog().items[name]) project.prices[name] = catalog().items[name].price;
+}
+function changed() { embed(); store(); ui(); }
 
 // ---------- расчёт с кэшем ----------
-const keyOf = a => { const { underlay, name, ...rest } = a; return JSON.stringify([rest, project.files.length]); };
+const keyOf = a => { const { underlay, name, ...rest } = a; return JSON.stringify([rest, library.length]); };
 function compute(a) {
   const key = keyOf(a);
   if (cache.has(key)) return cache.get(key);
@@ -241,8 +248,9 @@ function props(a, entry) {
   if (busy) h += `<p class="hint"><b>${esc(busy)}</b></p>`;
   if (picks) {
     h += `<h4>Подбор для: ${esc(a.name)}</h4>${picks.length ? '' : '<p class="hint">Ни один светильник не подходит по мощности.</p>'}` + picks.map((v, i) => {
-      const cost = (project.prices[v.luminaire] || 0) * v.trial.fixtures.length;
-      return `<div class="card" data-pick="${i}" style="margin-bottom:6px"><b>${esc(v.luminaire)}</b><div class="${v.result.ok ? 'ok' : 'no'}">${v.result.ok ? 'Проходит' : 'Не проходит: ' + [!v.result.luxOk && 'мало света', !v.result.uniformityOk && 'неравномерно', !v.result.ugrOk && 'слепит (UGR ' + fmt(v.result.ugr, 1) + ')'].filter(Boolean).join(', ')}</div>${v.trial.fixtures.length} шт. · ${fmt(v.result.watts / 1000, 2)} кВт · ${fmt(v.result.average)} лк · U0 ${fmt(v.result.uniformity, 2)}${cost ? '<br>' + fmt(cost) + ' ₸' : ''}</div>`;
+      const cost = priceOf(v.luminaire) * v.trial.fixtures.length;
+      const tags = variantTags(i);
+      return `<div class="card" data-pick="${i}" style="margin-bottom:6px">${tags ? `<div class="tag">${tags}</div>` : ''}<b>${esc(v.luminaire)}</b><div class="${v.result.ok ? 'ok' : 'no'}">${v.result.ok ? 'Проходит' : 'Не проходит: ' + [!v.result.luxOk && 'мало света', !v.result.uniformityOk && 'неравномерно', !v.result.ugrOk && 'слепит (UGR ' + fmt(v.result.ugr, 1) + ')'].filter(Boolean).join(', ')}</div>${v.trial.fixtures.length} шт. · ${fmt(v.result.watts / 1000, 2)} кВт · ${fmt(v.result.average)} лк · U0 ${fmt(v.result.uniformity, 2)}${cost ? '<br>' + fmt(cost) + ' ₸' : ''}</div>`;
     }).join('') + '<button class="wide" data-act="closepick">Закрыть</button>';
     $('#props').innerHTML = h; return;
   }
@@ -277,7 +285,7 @@ function props(a, entry) {
 function footer(a, entry) {
   const r = entry?.result;
   if (!r) { $('#res').innerHTML = `<div class="stat"><small>Результат</small><strong class="${entry?.error ? 'no' : ''}">${esc(entry?.error || 'Считаю…')}</strong></div>`; return; }
-  const price = a.fixtures.reduce((s, f) => s + (project.prices[f.luminaire] || 0), 0);
+  const price = a.fixtures.reduce((s, f) => s + priceOf(f.luminaire), 0);
   const items = [['Em · норма ' + a.targetLux, fmt(r.average) + ' лк', r.luxOk], ['U0 · норма ' + a.minUniformity, fmt(r.uniformity, 2), r.uniformityOk]];
   if (a.maxUgr > 0 && a.kind === 0) items.push(['UGR (оценка) · до ' + a.maxUgr, a.fixtures.length ? fmt(r.ugr, 1) : '—', r.ugrOk]);
   items.push(['Emin / Emax', `${fmt(r.min)} / ${fmt(r.max)}`], [`Мощность · ${fmt(r.wattsPerM2, 1)} Вт/м²`, fmt(r.watts / 1000, 2) + ' кВт'], ['Светильники', a.fixtures.length + ' шт.'], ['Стоимость', price ? fmt(price) + ' ₸' : '—']);
@@ -288,8 +296,12 @@ function page() {
   p.style.display = tab === 'plan' ? 'none' : 'block';
   if (tab === 'project') p.innerHTML = `<h2>Проект</h2><div style="max-width:460px">${[['client', 'Заказчик'], ['address', 'Адрес объекта'], ['author', 'Исполнитель']].map(([k, t]) => `<div class="row">${t}<input style="width:300px" data-pr="${k}" value="${esc(project[k])}"></div>`).join('')}</div>
     <p class="hint">Проект сохраняется в этом браузере автоматически. Чтобы передать клиенту, нажмите «Сохранить файл»: клиент открывает сайт и нажимает «Открыть».</p>`;
-  if (tab === 'catalog') p.innerHTML = `<h2>Светильники — для: ${esc(A().name)}</h2><p class="hint">«Тест» — условные модели, не настоящие товары. Для расчётов клиенту загрузите IES или LDT производителя. Нажмите на карточку, чтобы выбрать.</p><button class="main" style="width:auto" data-act="ies">Загрузить IES / LDT</button>
-    <div class="cards">${library.map((l, i) => `<div class="card ${A().luminaire === l.name ? 'on' : ''}" data-lum="${i}"><b>${esc(l.name)}</b><div class="hint">${fmt(l.flux)} лм · ${fmt(l.watts, 1)} Вт · ${l.watts ? fmt(l.flux / l.watts) : '—'} лм/Вт</div>Цена, ₸ <input type="number" min="0" data-price="${i}" value="${project.prices[l.name] || ''}"></div>`).join('')}</div>`;
+  if (tab === 'catalog') {
+    const c = catalog();
+    p.innerHTML = `<h2>Светильники — для: ${esc(A().name)}</h2><p class="hint">«Тест» — условные модели, не настоящие товары. Загруженные IES/LDT, цены и артикулы остаются в вашем каталоге для следующих проектов. Нажмите на карточку, чтобы выбрать.</p><button class="main" style="width:auto" data-act="ies">Загрузить IES / LDT</button> <button data-act="prices">Загрузить прайс (CSV: название;цена;артикул)</button>
+    <div class="cards">${library.map((l, i) => `<div class="card ${A().luminaire === l.name ? 'on' : ''}" data-lum="${i}"><b>${esc(l.name)}</b><div class="hint">${fmt(l.flux)} лм · ${fmt(l.watts, 1)} Вт · ${l.watts ? fmt(l.flux / l.watts) : '—'} лм/Вт</div><div class="row">Цена, ₸<input type="number" min="0" data-price="${i}" value="${priceOf(l.name) || ''}"></div><div class="row">Артикул<input data-article="${i}" value="${esc(c.items[l.name]?.article || '')}"></div>${c.files.some(f => f.name === l.name) ? `<button data-remove="${i}">Убрать из каталога</button>` : ''}</div>`).join('')}</div>`;
+  }
+  if (tab === 'offer') p.innerHTML = offerPage();
   if (tab === 'report') p.innerHTML = report();
 }
 function planSvg(a, r) {
@@ -318,7 +330,7 @@ function report() {
     <details><summary>Координаты и прицелы (${a.fixtures.length})</summary><table><tr><th>№</th><th>Тип</th><th>X; Y; Z</th><th>Прицел X; Y</th></tr>${a.fixtures.map((f, i) => `<tr><td>${i + 1}</td><td>${esc(f.luminaire)}</td><td>${[f.position.x, f.position.y, f.position.z].map(v => fmt(v, 2)).join('; ')}</td><td>${fmt(f.aim.x, 2)}; ${fmt(f.aim.y, 2)}</td></tr>`).join('')}</table></details>`;
   }
   let total = 0, missing = false;
-  const rows = Object.entries(spec).map(([name, n]) => { const price = project.prices[name] || 0; total += price * n; missing = missing || !price; return `<tr><td>${esc(name)}</td><td>${n}</td><td>${price ? fmt(price) : '—'}</td><td>${price ? fmt(price * n) : '—'}</td></tr>`; }).join('');
+  const rows = Object.entries(spec).map(([name, n]) => { const price = priceOf(name); total += price * n; missing = missing || !price; return `<tr><td>${esc(name)}</td><td>${n}</td><td>${price ? fmt(price) : '—'}</td><td>${price ? fmt(price * n) : '—'}</td></tr>`; }).join('');
   return `<div class="noprint"><button class="main" style="width:auto" data-act="print">Печать / сохранить в PDF</button></div>
   <h2>Светотехнический расчёт: ${esc(project.name)}</h2><p>${[project.client && 'Заказчик: ' + project.client, project.address && 'Объект: ' + project.address, project.author && 'Исполнитель: ' + project.author, 'Дата: ' + new Date().toLocaleDateString('ru')].filter(Boolean).map(esc).join('<br>')}</p>
   <p class="hint">Предварительный расчёт. Помещения — пустые объёмы с матовыми поверхностями, объекты дают тень. UGR — оценка. Нормы сверьте с действующими EN 12464-1, EN 12193 и СП РК.</p>${body}
@@ -327,6 +339,23 @@ function report() {
 }
 
 // ---------- действия ----------
+function setOffer(key, value) {
+  remember(); offerOf(project)[key] = value;
+  if (['company', 'contacts', 'logo'].includes(key)) saveCatalog(c => c.company[key] = value);
+  changed();
+}
+/** Метки трёх вариантов среди прошедших по нормам. */
+function variantTags(i) {
+  const ok = picks.map((v, k) => ({ k, n: v.trial.fixtures.length, cost: priceOf(v.luminaire) * v.trial.fixtures.length, w: v.result.watts, u: v.result.uniformity, ok: v.result.ok })).filter(v => v.ok);
+  if (ok.length < 2) return '';
+  const o = offerOf(project), priced = ok.every(v => v.cost > 0), best = f => ok.reduce((a, b) => f(b) < f(a) ? b : a).k;
+  const energy = v => v.w / 1000 * o.hours * (o.tariff || 0) * 5;
+  const tags = [];
+  if (best(v => priced ? v.cost : v.n) === i) tags.push(priced ? 'Эконом' : 'Меньше всего светильников');
+  if (best(v => priced && o.tariff ? v.cost + energy(v) : v.w) === i) tags.push(priced && o.tariff ? 'Оптимальный (цена + 5 лет энергии)' : 'Энергосберегающий');
+  if (best(v => -v.u) === i) tags.push('Самый ровный свет');
+  return tags.join(' · ');
+}
 function setTool(t) { tool = t; draft = []; picks = null; tab = 'plan'; if (view.startsWith('3d')) view = 'plan'; ui(); }
 function setContour(points) {
   const a = A(), copy = JSON.parse(JSON.stringify(a));
@@ -423,6 +452,7 @@ const actions = {
       const text = await readText(file), l = LC.parsePhotometry(file.name, text);
       if (!(l.flux > 0)) throw new Error('в файле нет светового потока');
       remember(); project.files = project.files.filter(f => f.name !== file.name).concat({ name: file.name, text });
+      saveCatalog(c => c.files = c.files.filter(f => f.name !== file.name).concat({ name: file.name, text }));
       loadLibrary(); cache.clear(); A().luminaire = l.name; say(`Загружен ${l.name}: ${fmt(l.flux)} лм, ${fmt(l.watts, 1)} Вт`); changed();
     } catch (e) { say('Не удалось прочитать файл: ' + e.message); }
   }),
@@ -448,6 +478,23 @@ const actions = {
       view = 'plan'; tool = 'poly'; draft = []; say(`Чертёж загружен. Замкнутых контуров: ${d.contours.length}. Выберите контур справа или обведите сами.`); changed(); fit();
     } catch (e) { say('Не удалось открыть DXF: ' + e.message); }
   }),
+  prices: () => pickFile('.csv,.txt', async file => {
+    remember(); const r = importPrices(await readText(file));
+    say(`Цены загружены: ${r.done}.` + (r.unknown.length ? '\nНе найдены в списке: ' + r.unknown.slice(0, 8).join(', ') : '')); changed();
+  }),
+  logo: () => pickFile('image/png,image/jpeg', file => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 240 / img.width, 90 / img.height), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      setOffer('logo', c.toDataURL('image/png'));
+    };
+    img.onerror = () => say('Это не картинка PNG/JPG');
+    img.src = url;
+  }),
+  nologo: () => setOffer('logo', ''),
+  csv: () => download(fileName() + ' смета.csv', csvText(), 'text/csv;charset=utf-8'),
   rescale: () => setTool('calibrate'),
   noplan: () => { remember(); A().underlay = { image: '', w: 0, h: 0, mpp: .02, offset: V(0, 0), lines: [], contours: [] }; changed(); },
   calibrate: () => {
@@ -500,7 +547,7 @@ const actions = {
 };
 document.addEventListener('click', e => {
   if (e.target.id === 'msg') return say('');
-  const b = e.target.closest('[data-tab],[data-tool],[data-area],[data-v],[data-act],[data-pick],[data-contour],[data-lum],#undo,#redo,#fit,#zin,#zout,#new,#open,#savef');
+  const b = e.target.closest('[data-tab],[data-tool],[data-area],[data-v],[data-act],[data-pick],[data-contour],[data-lum],[data-remove],#share,#undo,#redo,#fit,#zin,#zout,#new,#open,#savef');
   if (!b || e.target.tagName === 'INPUT' || (busy && !b.dataset.tab)) return;
   const d = b.dataset;
   if (b.id === 'undo') return travel(past, future);
@@ -512,11 +559,13 @@ document.addEventListener('click', e => {
     try { const p = sanitize(JSON.parse(await readText(file))); remember(); project = p; cur = 0; sel = null; picks = null; loadLibrary(); cache.clear(); say('Проект открыт'); changed(); fit(); }
     catch (err) { say('Не удалось открыть проект: ' + err.message); }
   });
-  if (b.id === 'savef') {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(project)], { type: 'application/json' })), link = document.createElement('a');
-    link.href = url; link.download = (project.name.replace(/[^\p{L}\p{N} _-]/gu, '') || 'project') + '.json'; document.body.appendChild(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000); return;
-  }
+  if (b.id === 'savef') return download(fileName() + '.json', JSON.stringify(project), 'application/json');
+  if (b.id === 'share') return void projectLink().then(async link => {
+    const note = (A().underlay.image || A().underlay.lines.length ? '\nКартинка плана и DXF в ссылку не входят.' : '') + (link.length > 30000 ? '\nСсылка очень длинная: мессенджер может её обрезать, надёжнее отправить файл.' : '');
+    try { await navigator.clipboard.writeText(link); say('Ссылка скопирована. Отправьте её клиенту.' + note); }
+    catch (e) { prompt('Скопируйте ссылку:', link); }
+  }).catch(e => say('Не удалось создать ссылку: ' + e.message));
+  if (d.remove != null) { const name = library[+d.remove].name; saveCatalog(c => c.files = c.files.filter(f => f.name !== name)); loadLibrary(); say(project.files.some(f => f.name === name) ? 'Убран из каталога. В этом проекте он остаётся.' : 'Убран из каталога.'); return ui(); }
   if (d.tab) { tab = d.tab; return ui(); }
   if (d.tool) return setTool(d.tool);
   if (d.v) { view = d.v; tab = 'plan'; draft = []; ui(); return fit(); }
@@ -531,7 +580,9 @@ document.addEventListener('change', e => {
   if (t.id === 'pname') { remember(); project.name = t.value; return changed(); }
   if (t.id === 'add') { if (t.value === '') return; remember(); project.areas.push(LC.createArea(LC.NORMS[+t.value])); cur = project.areas.length - 1; sel = null; picks = null; tab = 'plan'; changed(); return fit(); }
   if (d.pr) { remember(); project[d.pr] = t.value; return changed(); }
-  if (d.price != null) { remember(); project.prices[library[+d.price].name] = Math.max(0, +t.value || 0); return changed(); }
+  if (d.price != null) { remember(); const name = library[+d.price].name, price = Math.max(0, +t.value || 0); project.prices[name] = price; saveCatalog(c => c.items[name] = { ...c.items[name], price }); return changed(); }
+  if (d.article != null) { const name = library[+d.article].name; saveCatalog(c => c.items[name] = { price: 0, ...c.items[name], article: t.value }); return ui(); }
+  if (d.of) return setOffer(d.of, typeof OFFER[d.of] === 'number' ? Math.max(0, +t.value || 0) : t.value);
   if (!d.p) return;
   const a = A(), keys = d.p.split('.'), key = keys.pop(), target = keys.reduce((o, k) => o[k], a);
   let value = t.value;
@@ -580,3 +631,16 @@ checkUpdate(); setInterval(checkUpdate, 60000); addEventListener('focus', checkU
 try { const saved = localStorage.getItem(KEY); project = saved ? sanitize(JSON.parse(saved)) : fresh(); }
 catch (e) { project = fresh(); }
 loadLibrary(); ui(); fit();
+
+async function openFromHash() {
+  if (!location.hash.startsWith('#p=')) return;
+  const hash = location.hash;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const p = sanitize(await readLink(hash));
+    const busyProject = project.areas.some(a => a.fixtures.length);
+    if (busyProject && !confirm(`Открыть проект «${p.name}» из ссылки? Текущий проект «${project.name}» будет заменён.`)) return;
+    remember(); project = p; cur = 0; sel = null; picks = null; loadLibrary(); cache.clear(); say('Открыт проект из ссылки'); changed(); fit();
+  } catch (e) { say('Ссылка повреждена: ' + e.message); }
+}
+addEventListener('hashchange', openFromHash); openFromHash();
