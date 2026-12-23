@@ -1,0 +1,9 @@
+tests/bin/
+tests/obj/
+Library/
+Temp/
+Obj/
+Build/
+build/
+Logs/
+UserSettings/
