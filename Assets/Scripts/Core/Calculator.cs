@@ -10,8 +10,15 @@ namespace LightCalc
         public double direct, total; // лк
     }
 
+    public class SurfaceResult
+    {
+        public string name;
+        public double average, min, max; // лк
+    }
+
     public class Result
     {
+        public List<SurfaceResult> objects = new List<SurfaceResult>();
         public int nx, ny;
         public double x0, y0, dx, dy; // центры точек: x0 + (i+0.5)*dx
         public double[] lux;          // по строкам: [j*nx+i]
@@ -34,6 +41,7 @@ namespace LightCalc
         public readonly List<Patch> patches = new List<Patch>();
         double[][] form; // form[i][j] - доля света площадки i, приходящая от j
         double[] radiosity;
+        readonly List<V3> concave; // контур, если стены могут заслонять свет
 
         public Scene(Area area, IEnumerable<Luminaire> luminaires)
         {
@@ -41,7 +49,12 @@ namespace LightCalc
             library = new Dictionary<string, Luminaire>();
             foreach (var l in luminaires) library[l.name] = l;
             if (area.length <= 0 || area.width <= 0 || area.height <= 0) throw new ArgumentException("Размеры должны быть больше нуля");
-            if (area.kind == AreaKind.Room) BuildPatches();
+            if (area.kind == AreaKind.Room)
+            {
+                var outline = Geometry.Outline(area);
+                if (!Geometry.IsConvex(outline)) concave = outline;
+                BuildPatches();
+            }
         }
 
         public Luminaire Find(string name)
@@ -53,33 +66,55 @@ namespace LightCalc
 
         void BuildPatches()
         {
+            var outline = Geometry.Outline(area);
             double L = area.length, W = area.width, H = area.height;
             double size = Math.Sqrt(2 * (L * W + L * H + W * H) / 450.0);
-            Face(new V3(0, 0, 0), new V3(L, 0, 0), new V3(0, W, 0), new V3(0, 0, 1), area.rhoFloor, size);
-            Face(new V3(0, 0, H), new V3(L, 0, 0), new V3(0, W, 0), new V3(0, 0, -1), area.rhoCeiling, size);
-            Face(new V3(0, 0, 0), new V3(L, 0, 0), new V3(0, 0, H), new V3(0, 1, 0), area.rhoWalls, size);
-            Face(new V3(0, W, 0), new V3(L, 0, 0), new V3(0, 0, H), new V3(0, -1, 0), area.rhoWalls, size);
-            Face(new V3(0, 0, 0), new V3(0, W, 0), new V3(0, 0, H), new V3(1, 0, 0), area.rhoWalls, size);
-            Face(new V3(L, 0, 0), new V3(0, W, 0), new V3(0, 0, H), new V3(-1, 0, 0), area.rhoWalls, size);
 
-            int n = patches.Count;
-            form = new double[n][];
-            for (int i = 0; i < n; i++) form[i] = Factors(patches[i].center, patches[i].normal);
+            // пол и потолок: ячейки внутри контура
+            int nx = Math.Max(2, (int)Math.Ceiling(L / size)), ny = Math.Max(2, (int)Math.Ceiling(W / size));
+            if (area.roof == Roof.Gable && ny % 2 == 1) ny++; // граница ячеек по коньку
+            var cells = new List<V3>();
+            for (int i = 0; i < nx; i++)
+                for (int j = 0; j < ny; j++)
+                {
+                    var p = new V3((i + 0.5) * L / nx, (j + 0.5) * W / ny, 0);
+                    if (Geometry.Inside(outline, p.x, p.y)) cells.Add(p);
+                }
+            if (cells.Count == 0) throw new ArgumentException("Не удалось разбить контур помещения");
+            double cell = Geometry.PlanArea(area) / cells.Count;
+            foreach (var p in cells)
+            {
+                AddPatch(p, new V3(0, 0, 1), cell, area.rhoFloor);
+                var n = Geometry.CeilingNormal(area, p.y);
+                AddPatch(new V3(p.x, p.y, Geometry.CeilingAt(area, p.x, p.y)), n, cell / -n.z, area.rhoCeiling);
+            }
+
+            double orientation = Math.Sign(Geometry.SignedArea(outline));
+            for (int k = 0; k < outline.Count; k++)
+            {
+                V3 a = outline[k], edge = outline[(k + 1) % outline.Count] - a;
+                double len = edge.Length;
+                if (len < 1e-6) continue;
+                var normal = new V3(-edge.y, edge.x, 0) * (orientation / len);
+                int nu = Math.Max(area.roof == Roof.Flat ? 1 : 4, (int)Math.Ceiling(len / size));
+                for (int i = 0; i < nu; i++)
+                {
+                    var p = a + edge * ((i + 0.5) / nu);
+                    double h = Geometry.CeilingAt(area, p.x, p.y);
+                    int nv = Math.Max(2, (int)Math.Ceiling(h / size));
+                    for (int j = 0; j < nv; j++)
+                        AddPatch(new V3(p.x, p.y, (j + 0.5) * h / nv), normal, len / nu * h / nv, area.rhoWalls);
+                }
+            }
+
+            int count = patches.Count;
+            form = new double[count][];
+            for (int i = 0; i < count; i++) form[i] = Factors(patches[i].center, patches[i].normal);
         }
 
-        void Face(V3 origin, V3 u, V3 v, V3 normal, double rho, double size)
+        void AddPatch(V3 center, V3 normal, double size, double rho)
         {
-            int nu = Math.Max(2, (int)Math.Ceiling(u.Length / size));
-            int nv = Math.Max(2, (int)Math.Ceiling(v.Length / size));
-            for (int i = 0; i < nu; i++)
-                for (int j = 0; j < nv; j++)
-                    patches.Add(new Patch
-                    {
-                        center = origin + u * ((i + 0.5) / nu) + v * ((j + 0.5) / nv),
-                        normal = normal,
-                        area = u.Length * v.Length / (nu * nv),
-                        rho = Math.Max(0, Math.Min(0.95, rho))
-                    });
+            patches.Add(new Patch { center = center, normal = normal, area = size, rho = Math.Max(0, Math.Min(0.95, rho)) });
         }
 
         /// <summary>Форм-факторы от точки ко всем площадкам. В замкнутом объёме их сумма равна 1.</summary>
@@ -96,6 +131,7 @@ namespace LightCalc
                 double r = Math.Sqrt(r2);
                 double a = normal.Dot(d) / r, b = -q.normal.Dot(d) / r;
                 if (a <= 1e-9 || b <= 1e-9) continue;
+                if (concave != null && Geometry.CrossesWall(concave, p + normal * 0.002, q.center + q.normal * 0.002)) continue;
                 f[j] = a * b * q.area / (Math.PI * r2 + q.area);
                 sum += f[j];
             }
@@ -145,6 +181,7 @@ namespace LightCalc
 
         bool Shadowed(V3 a, V3 b)
         {
+            if (concave != null && Geometry.CrossesWall(concave, a, b)) return true;
             foreach (var o in area.obstacles)
             {
                 double t0 = 1e-6, t1 = 1 - 1e-6;
@@ -215,6 +252,46 @@ namespace LightCalc
             return DirectAll(point, normal) + Indirect(point, normal);
         }
 
+        public static bool IsCalculationPoint(Area a, V3 p)
+        {
+            if (!Geometry.Inside(Geometry.Outline(a), p.x, p.y)) return false;
+            foreach (var o in a.obstacles)
+                if (p.x > o.min.x && p.x < o.max.x && p.y > o.min.y && p.y < o.max.y && p.z >= o.min.z && p.z <= o.max.z) return false;
+            return true;
+        }
+
+        /// <summary>Освещённость верха и боковых граней объекта (стол, стеллаж, фасад здания).</summary>
+        void Measure(Obstacle o, Result r)
+        {
+            var d = o.max - o.min;
+            if (d.x <= 0 || d.y <= 0 || d.z <= 0) return;
+            V3 x = new V3(d.x, 0, 0), y = new V3(0, d.y, 0), z = new V3(0, 0, d.z);
+            Face(r, o.name + ": верх", o.min + z, x, y, new V3(0, 0, 1));
+            Face(r, o.name + ": сторона Y-", o.min, x, z, new V3(0, -1, 0));
+            Face(r, o.name + ": сторона Y+", o.min + y, x, z, new V3(0, 1, 0));
+            Face(r, o.name + ": сторона X-", o.min, y, z, new V3(-1, 0, 0));
+            Face(r, o.name + ": сторона X+", o.min + x, y, z, new V3(1, 0, 0));
+        }
+
+        void Face(Result r, string name, V3 origin, V3 u, V3 v, V3 normal)
+        {
+            // грань вплотную к стене или вне помещения не измеряется
+            var probe = origin + u * 0.5 + v * 0.5 + normal * 0.02;
+            if (area.kind == AreaKind.Room && (!Geometry.Inside(Geometry.Outline(area), probe.x, probe.y)
+                || probe.z > Geometry.CeilingAt(area, probe.x, probe.y))) return;
+            int nu = Math.Max(3, Math.Min(10, (int)Math.Ceiling(u.Length))), nv = Math.Max(3, Math.Min(10, (int)Math.Ceiling(v.Length)));
+            var s = new SurfaceResult { name = name, min = double.MaxValue };
+            for (int i = 0; i < nu; i++)
+                for (int j = 0; j < nv; j++)
+                {
+                    double e = Illuminance(origin + u * ((i + 0.5) / nu) + v * ((j + 0.5) / nv) + normal * 0.005, normal);
+                    s.average += e / (nu * nv);
+                    s.min = Math.Min(s.min, e);
+                    s.max = Math.Max(s.max, e);
+                }
+            r.objects.Add(s);
+        }
+
         /// <summary>Расчётная сетка по формуле EN 12464-1: p = 0.2 * 5^log10(d).</summary>
         public static Result Grid(Area a)
         {
@@ -239,17 +316,22 @@ namespace LightCalc
             var up = new V3(0, 0, 1);
             double sum = 0;
             r.min = double.MaxValue;
+            int count = 0;
             for (int j = 0; j < r.ny; j++)
                 for (int i = 0; i < r.nx; i++)
                 {
                     var p = new V3(r.x0 + (i + 0.5) * r.dx, r.y0 + (j + 0.5) * r.dy, area.workPlane);
+                    if (!IsCalculationPoint(area, p)) { r.lux[j * r.nx + i] = double.NaN; continue; }
                     double e = Illuminance(p, up);
+                    count++;
                     r.lux[j * r.nx + i] = e;
                     sum += e;
                     r.min = Math.Min(r.min, e);
                     r.max = Math.Max(r.max, e);
                 }
-            r.average = sum / r.lux.Length;
+            if (count == 0) throw new ArgumentException("Внутри контура нет расчётных точек");
+            r.average = sum / count;
+            foreach (var o in area.obstacles) Measure(o, r);
             r.uniformity = r.average > 0 ? r.min / r.average : 0;
             foreach (var f in area.fixtures)
             {
@@ -260,7 +342,7 @@ namespace LightCalc
                     && r.warnings.Count == 0)
                     r.warnings.Add("Светильник близко к расчётной плоскости: точечный метод даёт повышенную погрешность.");
             }
-            r.wattsPerM2 = r.watts / (area.length * area.width);
+            r.wattsPerM2 = r.watts / Geometry.PlanArea(area);
             if (area.maxUgr > 0 && area.kind == AreaKind.Room && area.fixtures.Count > 0) r.ugr = Ugr();
             r.luxOk = r.average >= area.targetLux;
             r.uniformityOk = r.uniformity >= area.minUniformity;
@@ -287,6 +369,7 @@ namespace LightCalc
             foreach (var o in observers)
             {
                 V3 pos = o[0], view = o[1];
+                if (!Geometry.Inside(Geometry.Outline(area), pos.x, pos.y)) continue;
                 var side = view.Cross(up);
                 double lb = Indirect(pos, view) / Math.PI;
                 if (lb <= 0) continue;
@@ -298,6 +381,7 @@ namespace LightCalc
                     double r = d.Length;
                     var dir = d * (1 / r);
                     double fwd = dir.Dot(view);
+                    if (concave != null && Geometry.CrossesWall(concave, pos, f.position)) continue;
                     if (fwd <= 0 || d.z <= 0) continue; // только источники впереди и выше глаз
                     double c, g;
                     Angles(f, dir * -1, out c, out g);

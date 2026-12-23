@@ -17,8 +17,12 @@ namespace LightCalc.App
         {
 #if UNITY_EDITOR
             var path = UnityEditor.EditorUtility.OpenFilePanel("Открыть файл", "", "");
-            if (!string.IsNullOrEmpty(path))
-                target.SendMessage(method, System.IO.Path.GetFileName(path) + "\n" + System.IO.File.ReadAllText(path));
+            if (string.IsNullOrEmpty(path)) return;
+            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            var content = ext == ".png" || ext == ".jpg" || ext == ".jpeg"
+                ? System.Convert.ToBase64String(System.IO.File.ReadAllBytes(path))
+                : System.IO.File.ReadAllText(path);
+            target.SendMessage(method, System.IO.Path.GetFileName(path) + "\n" + content);
 #elif UNITY_WEBGL
             LC_OpenFile(target.name, method, accept);
 #endif

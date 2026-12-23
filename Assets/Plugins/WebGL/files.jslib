@@ -15,6 +15,25 @@ mergeInto(LibraryManager.library, {
     input.onchange = function () {
       var file = input.files[0];
       if (!file) return;
+      if (file.type.indexOf('image/') === 0) {
+        // картинку уменьшаем до 2048 px и передаём как base64 JPEG
+        var img = new Image(), url = URL.createObjectURL(file);
+        img.onload = function () {
+          var k = Math.min(1, 2048 / Math.max(img.width, img.height));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * k);
+          canvas.height = Math.round(img.height * k);
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          SendMessage(target, method, file.name + '\n' + canvas.toDataURL('image/jpeg', 0.85).split(',')[1]);
+          URL.revokeObjectURL(url);
+          box.remove();
+        };
+        img.src = url;
+        return;
+      }
       var reader = new FileReader();
       reader.onload = function () {
         var bytes = new Uint8Array(reader.result), text;

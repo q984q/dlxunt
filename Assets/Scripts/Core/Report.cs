@@ -42,7 +42,9 @@ namespace LightCalc
             {
                 var r = new Scene(a, library).Calculate();
                 h.Append("<section><h2>").Append(Esc(a.name)).Append("</h2><p>")
-                 .Append(N(a.length, "0.##")).Append(" x ").Append(N(a.width, "0.##")).Append(" м, высота подвеса ").Append(N(a.mountHeight, "0.##"))
+                 .Append(N(a.length, "0.##")).Append(" x ").Append(N(a.width, "0.##")).Append(" м, площадь ").Append(N(Geometry.PlanArea(a), "0.#"))
+                 .Append(" м²").Append(a.roof == Roof.Flat ? "" : (a.roof == Roof.Shed ? ", односкатная крыша до " : ", двускатная крыша до ") + N(a.ridgeHeight, "0.##") + " м")
+                 .Append(", высота подвеса ").Append(N(a.mountHeight, "0.##"))
                  .Append(" м, расчётная плоскость ").Append(N(a.workPlane, "0.##")).Append(" м, коэффициент эксплуатации ").Append(N(a.maintenance, "0.##"));
                 if (a.kind == AreaKind.Room)
                     h.Append(", отражение потолок/стены/пол ").Append(N(a.rhoCeiling * 100)).Append('/').Append(N(a.rhoWalls * 100)).Append('/').Append(N(a.rhoFloor * 100)).Append(" %");
@@ -54,6 +56,13 @@ namespace LightCalc
                  .Append(N(r.watts)).Append(" Вт (").Append(N(r.wattsPerM2, "0.0")).Append(" Вт/м²), светильников: ").Append(a.fixtures.Count).Append("</p>");
                 foreach (var w in r.warnings) h.Append("<p class=\"no\">").Append(Esc(w)).Append("</p>");
                 Plan(h, a, r);
+                if (r.objects.Count > 0)
+                {
+                    h.Append("<h3>Освещённость объектов</h3><table><tr><th>Поверхность</th><th>Em, лк</th><th>Emin</th><th>Emax</th></tr>");
+                    foreach (var o in r.objects)
+                        h.Append("<tr><td>").Append(Esc(o.name)).Append("</td><td>").Append(N(o.average)).Append("</td><td>").Append(N(o.min)).Append("</td><td>").Append(N(o.max)).Append("</td></tr>");
+                    h.Append("</table>");
+                }
                 h.Append("<h3>Светильники</h3><table><tr><th>№</th><th>Тип</th><th>X, Y, Z (м)</th><th>Прицел X, Y (м)</th><th>Наклон</th></tr>");
                 for (int i = 0; i < a.fixtures.Count; i++)
                 {
@@ -85,6 +94,7 @@ namespace LightCalc
                 for (int i = 0; i < r.nx; i++)
                 {
                     double e = r.lux[j * r.nx + i], cr, cg, cb;
+                    if (double.IsNaN(e)) continue;
                     Color(e / top, out cr, out cg, out cb);
                     double x = (pad + r.x0 + i * r.dx) * s, y = (pad + a.width - r.y0 - (j + 1) * r.dy) * s;
                     h.Append("<rect x=\"").Append(N(x, "0.#")).Append("\" y=\"").Append(N(y, "0.#")).Append("\" width=\"").Append(N(r.dx * s + 0.5, "0.#"))
@@ -93,8 +103,12 @@ namespace LightCalc
                         h.Append("<text x=\"").Append(N(x + r.dx * s / 2, "0.#")).Append("\" y=\"").Append(N(y + r.dy * s / 2 + 3, "0.#"))
                          .Append("\" font-size=\"10\" text-anchor=\"middle\" fill=\"#fff\" stroke=\"#000\" stroke-width=\"2\" paint-order=\"stroke\">").Append(N(e)).Append("</text>");
                 }
-            h.Append("<rect x=\"").Append(N(pad * s)).Append("\" y=\"").Append(N(pad * s)).Append("\" width=\"").Append(N(a.length * s))
-             .Append("\" height=\"").Append(N(a.width * s)).Append("\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\"/>");
+            h.Append("<polygon points=\"");
+            foreach (var p in Geometry.Outline(a)) h.Append(N((pad + p.x) * s, "0.#")).Append(',').Append(N((pad + a.width - p.y) * s, "0.#")).Append(' ');
+            h.Append("\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\"/>");
+            foreach (var o in a.obstacles)
+                h.Append("<rect x=\"").Append(N((pad + o.min.x) * s, "0.#")).Append("\" y=\"").Append(N((pad + a.width - o.max.y) * s, "0.#")).Append("\" width=\"").Append(N((o.max.x - o.min.x) * s, "0.#"))
+                 .Append("\" height=\"").Append(N((o.max.y - o.min.y) * s, "0.#")).Append("\" fill=\"#888\" stroke=\"#000\"/>");
             foreach (var f in a.fixtures)
                 h.Append("<circle cx=\"").Append(N((pad + f.position.x) * s, "0.#")).Append("\" cy=\"").Append(N((pad + a.width - f.position.y) * s, "0.#"))
                  .Append("\" r=\"4\" fill=\"#fff\" stroke=\"#000\"/>");

@@ -20,6 +20,7 @@ namespace LightCalc
     }
 
     public enum AreaKind { Room = 0, Outdoor = 1 }
+    public enum Roof { Flat = 0, Shed = 1, Gable = 2 }
     public enum Layout { CeilingGrid = 0, SportIndoor = 1, Masts = 2 }
 
     [Serializable]
@@ -36,6 +37,18 @@ namespace LightCalc
     public class Obstacle
     {
         public V3 min, max;
+        public string name = "Объект";
+    }
+
+    /// <summary>Чертёж-подложка: растровый план (base64) и/или линии из DXF. Координаты в метрах.</summary>
+    [Serializable]
+    public class Underlay
+    {
+        public string image = "";
+        public int pixelWidth, pixelHeight;
+        public double metersPerPixel = 0.02;
+        public V3 offset;                          // положение левого нижнего угла картинки
+        public List<V3> lines = new List<V3>();    // пары точек
     }
 
     /// <summary>Помещение или площадка со своими настройками.</summary>
@@ -47,6 +60,10 @@ namespace LightCalc
         public Layout layout = Layout.CeilingGrid;
         public double length = 6, width = 4, height = 3;
         public double workPlane = 0.75;
+        public Roof roof = Roof.Flat;
+        public double ridgeHeight = 4;             // верх крыши; height - высота у карниза
+        public List<V3> outline = new List<V3>();  // контур; пусто - прямоугольник length x width
+        public Underlay underlay = new Underlay();
         public double mountHeight = 3;
         public double rhoCeiling = 0.7, rhoWalls = 0.5, rhoFloor = 0.2;
         public double maintenance = 0.8;

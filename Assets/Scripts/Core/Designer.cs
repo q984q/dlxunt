@@ -23,7 +23,8 @@ namespace LightCalc
             var a = scene.area;
             double h = Math.Min(a.mountHeight, a.height) - 0.02;
             if (h <= a.workPlane) throw new ArgumentException("Высота подвеса ниже расчётной плоскости");
-            double maxFlux = a.targetLux * a.length * a.width / a.maintenance;
+            double maxFlux = a.targetLux * Geometry.PlanArea(a) / a.maintenance;
+            var outline = Geometry.Outline(a);
             int estimate = (int)Math.Max(1, Math.Floor(maxFlux / lum.flux * 0.6));
 
             var options = new List<int[]>();
@@ -56,9 +57,13 @@ namespace LightCalc
                     for (int i = 0; i < o[0]; i++)
                         for (int j = 0; j < o[1]; j++)
                         {
-                            var p = new V3(Position(i, o[0], a.length, inset), Position(j, o[1], a.width, inset), h);
+                            double px = Position(i, o[0], a.length, inset), py = Position(j, o[1], a.width, inset);
+                            if (!Geometry.Inside(outline, px, py)) continue;
+                            // под скатной крышей светильник не выше потолка
+                            var p = new V3(px, py, Math.Min(a.mountHeight, Geometry.CeilingAt(a, px, py)) - 0.02);
                             a.fixtures.Add(new Fixture { position = p, aim = new V3(p.x, p.y, 0), luminaire = lum.name });
                         }
+                    if (a.fixtures.Count == 0) continue;
                     r = scene.Calculate();
                     if (r.luxOk && r.uniformityOk && r.ugrOk) return r;
                     double score = Math.Min(1, r.average / a.targetLux) * 10 + Math.Min(1, r.uniformity / a.minUniformity)
@@ -66,7 +71,7 @@ namespace LightCalc
                     if (score > bestScore) { bestScore = score; best = r; bestFixtures = new List<Fixture>(a.fixtures); }
                     if (r.average < 0.9 * a.targetLux) break;
                 }
-                if (r.average > 2 * a.targetLux) break;
+                if (r != null && r.average > 2 * a.targetLux) break;
             }
             if (best == null) throw new ArgumentException("Светильник слишком слабый для этой площади");
             a.fixtures.Clear();
@@ -114,7 +119,10 @@ namespace LightCalc
             var points = new List<V3>();
             for (int i = 0; i < grid.nx; i++)
                 for (int j = 0; j < grid.ny; j++)
-                    points.Add(new V3((i + 0.5) * grid.dx, (j + 0.5) * grid.dy, a.workPlane));
+                {
+                    var point = new V3((i + 0.5) * grid.dx, (j + 0.5) * grid.dy, a.workPlane);
+                    if (Scene.IsCalculationPoint(a, point)) points.Add(point);
+                }
 
             var candidates = new List<Fixture>();
             foreach (var m in Mounts(a))
@@ -123,7 +131,7 @@ namespace LightCalc
                     {
                         var aim = new V3(i * a.length / 14, j * a.width / 8, 0);
                         double tilt = Math.Acos(-(aim - m).Normalized.z) * 180 / Math.PI;
-                        if (tilt <= 70) candidates.Add(new Fixture { position = m, aim = aim, luminaire = lum.name }); // ограничиваем слепящий наклон
+                        if (tilt <= 70 && Geometry.Inside(Geometry.Outline(a), aim.x * 0.998 + a.length * 0.001, aim.y * 0.998 + a.width * 0.001)) candidates.Add(new Fixture { position = m, aim = aim, luminaire = lum.name }); // ограничиваем слепящий наклон
                     }
             if (candidates.Count == 0) throw new ArgumentException("Мачты слишком низкие: увеличьте высоту");
 
@@ -140,7 +148,7 @@ namespace LightCalc
             double goal = a.targetLux * 1.12;
             var e = new double[np];
             var chosen = new List<int>();
-            int estimate = (int)(a.targetLux * a.length * a.width / (lum.flux * a.maintenance));
+            int estimate = (int)(a.targetLux * Geometry.PlanArea(a) / (lum.flux * a.maintenance));
             int count = Math.Max(2, Math.Min(MaxFixtures, estimate));
             List<int> best = null;
             double bestScore = double.MinValue;

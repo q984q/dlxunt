@@ -70,6 +70,45 @@ static class Program
 
         Near("индекс Гута по оси взгляда", Scene.Guth(0, 0), 1, 1e-9);
 
+        // Г-образное помещение, скатная крыша, объекты, DXF
+        var shape = new Area { height = 3, targetLux = 300, minUniformity = 0.4, maxUgr = 0, luminaire = Luminaire.Samples()[0].name };
+        Geometry.SetOutline(shape, new List<V3> { new V3(2, 1, 0), new V3(14, 1, 0), new V3(14, 5, 0), new V3(6, 5, 0), new V3(6, 11, 0), new V3(2, 11, 0) });
+        Near("площадь Г-образного контура", Geometry.PlanArea(shape), 12 * 4 + 4 * 6, 1e-9);
+        Near("габарит по X после переноса", shape.length, 12, 1e-9);
+        var lr = Designer.AutoPlace(shape, Luminaire.Samples());
+        Check("Г-образное: автоподбор", lr.Ok, $"Em={lr.average:0} U0={lr.uniformity:0.00} шт={shape.fixtures.Count}");
+        Check("Г-образное: все светильники внутри", shape.fixtures.All(x => Geometry.Inside(shape.outline, x.position.x, x.position.y)));
+        var corner = new Fixture { position = new V3(11, 2, 2.9), aim = new V3(11, 2, 0), luminaire = shape.luminaire };
+        var ls = new Scene(shape, Luminaire.Samples());
+        Check("стена заслоняет свет за углом", ls.Direct(corner, ls.Find(shape.luminaire), new V3(2, 9, 0.75), up) == 0);
+
+        foreach (var roof in new[] { Roof.Shed, Roof.Gable })
+        {
+            var pitched = new Area { length = 8, width = 6, height = 3, roof = roof, ridgeHeight = 5, rhoCeiling = 0.5, rhoWalls = 0.5, rhoFloor = 0.5, maintenance = 1 };
+            pitched.fixtures.Add(new Fixture { position = new V3(4, 3, 2.8), aim = new V3(4, 3, 0), luminaire = "L" });
+            var ps = new Scene(pitched, new[] { lamb });
+            ps.Solve();
+            double total = ps.patches.Sum(q => q.total * q.area), sum = ps.patches.Sum(q => q.area);
+            double slopeArea = 8 * (roof == Roof.Shed ? Math.Sqrt(36 + 4) : 2 * Math.Sqrt(9 + 4));
+            double walls = roof == Roof.Shed ? 8 * 3 + 8 * 5 + 2 * 6 * 4 : 2 * 8 * 3 + 2 * 6 * 4;
+            Near($"площадь поверхностей, крыша {roof}", sum, 48 + slopeArea + walls, 0.01);
+            Near($"баланс энергии, крыша {roof}", total / sum, 1000 / (sum * 0.5), 0.05);
+        }
+
+        var tris = Geometry.Triangles(shape.outline, 1, 5);
+        Near("треугольники покрывают контур", tris.Sum(t => Math.Abs(Geometry.SignedArea(t.ToList()))), 72, 1e-9);
+
+        var desk = new Area { kind = AreaKind.Outdoor, length = 10, width = 10, workPlane = 0, maintenance = 1 };
+        desk.obstacles.Add(new Obstacle { name = "Стол", min = new V3(4.9, 4.9, 0), max = new V3(5.1, 5.1, 1) });
+        desk.fixtures.Add(new Fixture { position = new V3(5, 5, 3), aim = new V3(5, 5, 0), luminaire = "L" });
+        var dr = new Scene(desk, new[] { lamb }).Calculate();
+        Near("освещённость на верху объекта", dr.objects[0].average, i0 / 4, 0.01);
+
+        var dxf = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n90\n4\n70\n1\n10\n1000\n20\n1000\n10\n7000\n20\n1000\n10\n7000\n20\n5000\n10\n1000\n20\n5000\n0\nLINE\n10\n1000\n20\n1000\n11\n2000\n21\n2000\n0\nENDSEC\n0\nEOF\n";
+        var drawing = Dxf.Parse(dxf);
+        Check("DXF: линии и контур", drawing.lines.Count == 10 && drawing.contours.Count == 1);
+        Near("DXF: миллиметры в метры", Math.Abs(Geometry.SignedArea(drawing.contours[0])), 24, 1e-9);
+
         var lib = Luminaire.Samples();
         var project = new Project { name = "Проверка" };
         foreach (var n in Norms.All)
