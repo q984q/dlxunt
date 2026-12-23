@@ -52,14 +52,22 @@ function selfIntersects(p) {
     }
   return false;
 }
+// 1 односкатная, 2 двускатная, 3 арочная, 4 вальмовая (3 и 4 есть только на сайте)
 function ceilingAt(a, x, y) {
   if (!a.roof || a.width <= 0) return a.height;
+  const rise = a.ridgeHeight - a.height;
   let t = clamp(y / a.width, 0, 1);
   if (a.roof === 2) t = 1 - Math.abs(2 * t - 1);
-  return a.height + (a.ridgeHeight - a.height) * t;
+  if (a.roof === 3) t = 1 - (2 * t - 1) ** 2;
+  if (a.roof === 4) t = clamp(Math.min(x, a.length - x, y, a.width - y) / (Math.min(a.length, a.width) / 2), 0, 1);
+  return a.height + rise * t;
 }
-function ceilingNormal(a, y) {
+function ceilingNormal(a, y, x = a.length / 2) {
   if (!a.roof) return V(0, 0, -1);
+  if (a.roof >= 3) {
+    const e = .01, dx = (ceilingAt(a, x + e, y) - ceilingAt(a, x - e, y)) / (2 * e), dy = (ceilingAt(a, x, y + e) - ceilingAt(a, x, y - e)) / (2 * e);
+    return norm(V(dx, dy, -1));
+  }
   let slope = (a.ridgeHeight - a.height) / (a.roof === 2 ? a.width / 2 : a.width);
   if (a.roof === 2 && y > a.width / 2) slope = -slope;
   return norm(V(0, slope, -1));
@@ -102,7 +110,17 @@ function cosine(name, flux, watts, n, w, l) {
   for (let k = 0; k <= 90; k++) { g.push(k); row.push(i0 * Math.pow(Math.max(0, Math.cos(k * Math.PI / 180)), n)); }
   return { name, flux, watts, areaWidth: w, areaLength: l, c: [0], g, cd: [row] };
 }
+/** Уличный: широкий вдоль дороги (C0/180), узкий поперёк. */
+function street(name, flux, watts) {
+  const g = Array.from({ length: 91 }, (_, k) => k);
+  const along = g.map(k => k <= 65 ? 1 / Math.cos(k / DEG) ** 2.5 : k <= 80 ? (80 - k) / 15 / Math.cos(65 / DEG) ** 2.5 : 0);
+  const across = g.map(k => Math.cos(k / DEG) ** 1.5);
+  const l = { name, flux, watts, areaWidth: .3, areaLength: .5, c: [0, 90, 180, 270], g, cd: [along, across, along, across] };
+  const k = flux / integratedFlux(l); l.cd = l.cd.map(row => row.map(v => v * k));
+  return l;
+}
 const samples = () => [
+  street('Тест: уличный, 100 Вт', 13000, 100),
   cosine('Тест: панель 600x600, 36 Вт', 4000, 36, 3, .6, .6),
   cosine('Тест: даунлайт, 15 Вт', 1500, 15, 4, .15, .15),
   cosine('Тест: колокол, 150 Вт', 22000, 150, 6, .35, .35),
@@ -238,7 +256,7 @@ class Scene {
     const addPatch = (center, normal, area, rho) => this.patches.push({ center, normal, area, rho: clamp(rho, 0, .95), direct: 0, total: 0 });
     for (const p of cells) {
       addPatch(p, UP, cell, a.rhoFloor);
-      const n = ceilingNormal(a, p.y);
+      const n = ceilingNormal(a, p.y, p.x);
       addPatch(V(p.x, p.y, ceilingAt(a, p.x, p.y)), n, cell / -n.z, a.rhoCeiling);
     }
     const orient = Math.sign(signedArea(outline));
@@ -493,10 +511,33 @@ function aimedLayout(scene, lum) {
   if (!r.luxOk || !r.uniformityOk) r.warnings.push('Автоподбор не выполнил все требования. Измените высоту, число мачт или тип прожектора.');
   return r;
 }
+/** Опоры вдоль дороги: наименьшее число, при котором выполняются требования (с одной или двух сторон). */
+function roadLayout(scene, lum) {
+  const a = scene.area, options = [];
+  if (a.mountHeight <= a.workPlane) throw new Error('Высота опор ниже расчётной плоскости');
+  for (const sides of [1, 2]) for (let n = 1; n <= 40; n++) options.push([n, sides]);
+  options.sort((p, q) => p[0] * p[1] - q[0] * q[1] || p[1] - q[1]);
+  let best = null, bestFixtures = null, bestScore = -Infinity;
+  for (const [n, sides] of options) {
+    a.fixtures = [];
+    for (let i = 0; i < n; i++) for (let s = 0; s < sides; s++) {
+      const x = (i + .5) * a.length / n;
+      a.fixtures.push({ position: V(x, s ? a.width + a.mastOffset : -a.mastOffset, a.mountHeight), aim: V(x, s ? a.width * .7 : a.width * .3, 0), rotation: 0, luminaire: lum.name });
+    }
+    const r = scene.calculate();
+    if (r.ok) return r;
+    const score = Math.min(1, r.average / a.targetLux) * 10 + Math.min(a.minUniformity, r.uniformity) - .001 * a.fixtures.length;
+    if (score > bestScore) { bestScore = score; best = r; bestFixtures = a.fixtures; }
+    if (r.average > 3 * a.targetLux) break;
+  }
+  a.fixtures = bestFixtures;
+  best.warnings.push('Автоподбор не выполнил все требования. Измените высоту опор или светильник.');
+  return best;
+}
 function autoPlace(area, library) {
   const scene = new Scene(area, library), lum = scene.find(area.luminaire), before = area.fixtures;
   if (!(lum.flux > 0)) throw new Error('У светильника не задан световой поток');
-  try { return area.layout === 2 ? aimedLayout(scene, lum) : ceilingLayout(scene, lum); }
+  try { return area.layout === 3 ? roadLayout(scene, lum) : area.layout === 2 ? aimedLayout(scene, lum) : ceilingLayout(scene, lum); }
   catch (e) { area.fixtures = before; throw e; }
 }
 /** Пробная расстановка для подбора; null - светильник не подходит по мощности. */
@@ -529,14 +570,21 @@ sport('Зал: теннис', [750, 500, 300], [.7, .7, .5], 24, 11, 10);
 sport('Футбол', [500, 200, 75], [.7, .6, .5], 105, 68, 30, true);
 sport('Теннис открытый', [500, 300, 200], [.7, .7, .6], 24, 11, 12, true);
 sport('Баскетбол открытый', [500, 200, 75], [.7, .6, .5], 28, 15, 12, true);
+const STREET = 'Тест: уличный, 100 Вт';
+function outdoor(name, lux, u0, l, w, h, layout, lum) { NORMS.push({ name, lux, u0, ugr: 0, length: l, width: w, height: h, wp: 0, kind: 1, layout, lum }); }
+outdoor('Парковка, малое движение', 5, .25, 40, 20, 8, 2, 'Тест: прожектор 90°, 200 Вт');
+outdoor('Парковка, среднее движение', 10, .25, 40, 20, 8, 2, 'Тест: прожектор 90°, 200 Вт');
+outdoor('Парковка, интенсивное движение', 20, .25, 40, 20, 8, 2, 'Тест: прожектор 90°, 200 Вт');
+[['P1', 15], ['P2', 10], ['P3', 7.5], ['P4', 5]].forEach(([c, lux]) => outdoor('Дорога / двор, класс ' + c, lux, .2, 100, 7, 8, 3, STREET));
 function applyNorm(a, n) { Object.assign(a, { norm: n.name, targetLux: n.lux, minUniformity: n.u0, maxUgr: n.ugr, workPlane: n.wp, kind: n.kind, layout: n.layout }); }
 function createArea(n) {
   const a = {
     name: n.name, length: n.length, width: n.width, height: n.height, mountHeight: n.height, roof: 0, ridgeHeight: n.height + 1.5,
     rhoCeiling: .7, rhoWalls: .5, rhoFloor: .2, maintenance: .8, masts: n.length > 60 ? 4 : 6, mastOffset: n.length > 60 ? 8 : 4,
-    luminaire: n.lum, outline: [], fixtures: [], obstacles: [], underlay: { image: '', w: 0, h: 0, mpp: .02, offset: V(0, 0), lines: [] }
+    windowArea: 0, emergencyEvery: 0, emergencyFlux: 100, neighborDist: 0, luminaire: n.lum, outline: [], fixtures: [], obstacles: [], underlay: { image: '', w: 0, h: 0, mpp: .02, offset: V(0, 0), lines: [] }
   };
   applyNorm(a, n);
+  if (n.layout === 3) { a.mastOffset = .5; a.masts = 4; }
   return a;
 }
 
@@ -548,37 +596,69 @@ function parseDxf(text) {
     if (!Number.isInteger(code) || !s[i].trim()) throw new Error('Это не текстовый DXF. Сохраните чертёж как ASCII DXF.');
     pairs.push([code, s[i + 1].trim()]);
   }
-  const d = { lines: [], contours: [] };
-  let units = 0, section = '', entity = '', points = [], line = [0, 0, 0, 0], closed = false, poly = false, x = 0;
-  const addPoly = () => {
-    if (points.length < 2) return;
-    if (points.length > 3 && len(sub(points[0], points[points.length - 1])) < 1e-6) { points.pop(); closed = true; }
-    for (let i = 0; i < points.length - (closed ? 0 : 1); i++) d.lines.push(points[i], points[(i + 1) % points.length]);
-    if (closed && points.length >= 3) d.contours.push(points.slice());
+  // разбор на объекты: секция ENTITIES и определения блоков
+  const main = [], blocks = new Map();
+  let units = 0, section = '', e = null, block = null, poly = null;
+  const flush = () => {
+    if (!e) return;
+    const list = section === 'BLOCKS' ? block?.items : section === 'ENTITIES' ? main : null;
+    if (e.type === 'BLOCK') { block = { x: e.get(10), y: e.get(20), items: [] }; blocks.set(e.name, block); }
+    else if (e.type === 'VERTEX') poly?.pts.push([e.get(10), e.get(20)]);
+    else if (e.type === 'SEQEND') poly = null;
+    else if (list) { list.push(e); if (e.type === 'POLYLINE') poly = e; }
+    e = null;
   };
   pairs.forEach(([code, v], i) => {
     if (code === 9 && v === '$INSUNITS' && pairs[i + 1]) { units = Number(pairs[i + 1][1]) || 0; return; }
-    if (code === 2 && entity === 'SECTION') { section = v; return; }
     if (code === 0) {
-      if (section === 'ENTITIES') {
-        if (entity === 'LINE') d.lines.push(V(line[0], line[1]), V(line[2], line[3]));
-        if (entity === 'LWPOLYLINE') addPoly();
-      }
-      if (v === 'SEQEND' && poly) { addPoly(); poly = false; }
-      entity = v;
-      if (v === 'LWPOLYLINE' || v === 'POLYLINE') { points = []; closed = false; }
-      if (v === 'POLYLINE') poly = true;
-      if (v === 'LINE') line = [0, 0, 0, 0];
+      flush();
       if (v === 'ENDSEC') section = '';
+      e = { type: v, name: '', pts: [], n: {}, get(c, d = 0) { return this.n[c] ?? d; } };
       return;
     }
+    if (!e) return;
+    if (code === 2) { if (e.type === 'SECTION') section = v; else e.name = v; return; }
     const n = Number(v);
-    if (section !== 'ENTITIES' || !isFinite(n)) return;
-    if (entity === 'LINE') { const k = [10, 20, 11, 21].indexOf(code); if (k >= 0) line[k] = n; }
-    else if (entity === 'LWPOLYLINE' || entity === 'VERTEX') { if (code === 10) x = n; else if (code === 20) points.push(V(x, n)); }
-    if (code === 70 && (entity === 'LWPOLYLINE' || entity === 'POLYLINE')) closed = (n & 1) !== 0;
+    if (!isFinite(n)) return;
+    if (e.type === 'LWPOLYLINE' && code === 10) e.x = n;
+    else if (e.type === 'LWPOLYLINE' && code === 20) e.pts.push([e.x, n]);
+    else e.n[code] = n;
   });
-  if (!d.lines.length) throw new Error('В DXF не найдено линий (блоки нужно предварительно расчленить)');
+  flush();
+
+  const d = { lines: [], contours: [] };
+  const push = (p, q) => { if (d.lines.length > 80000) throw new Error('Слишком большой чертёж: оставьте только нужный этаж'); d.lines.push(p, q); };
+  const chain = (points, closed) => {
+    if (points.length < 2) return;
+    if (points.length > 3 && len(sub(points[0], points[points.length - 1])) < 1e-6) { points.pop(); closed = true; }
+    for (let i = 0; i < points.length - (closed ? 0 : 1); i++) push(points[i], points[(i + 1) % points.length]);
+    if (closed && points.length >= 3) d.contours.push(points);
+  };
+  let budget = 200000;
+  const emit = (list, at, depth) => {
+    for (const t of list) {
+      if (--budget < 0) throw new Error('Слишком большой чертёж: оставьте только нужный этаж');
+      if (t.type === 'LINE') push(at(t.get(10), t.get(20)), at(t.get(11), t.get(21)));
+      else if (t.type === 'LWPOLYLINE' || t.type === 'POLYLINE') chain(t.pts.map(p => at(p[0], p[1])), (t.get(70) & 1) !== 0);
+      else if (t.type === 'ARC' || t.type === 'CIRCLE') {
+        const from = t.type === 'ARC' ? t.get(50) : 0;
+        let span = t.type === 'ARC' ? (t.get(51) - from + 360) % 360 : 360;
+        if (!span) span = 360;
+        const k = Math.max(2, Math.ceil(span / 15)), r = t.get(40);
+        for (let i = 0; i < k; i++) {
+          const q = j => { const g = (from + span * j / k) / DEG; return at(t.get(10) + r * Math.cos(g), t.get(20) + r * Math.sin(g)); };
+          push(q(i), q(i + 1));
+        }
+      } else if (t.type === 'INSERT' && depth < 6) {
+        const b = blocks.get(t.name);
+        if (!b) continue;
+        const g = t.get(50) / DEG, sx = t.get(41, 1), sy = t.get(42, 1), c = Math.cos(g), sn = Math.sin(g);
+        emit(b.items, (x, y) => { const u = (x - b.x) * sx, v = (y - b.y) * sy; return at(t.get(10) + u * c - v * sn, t.get(20) + u * sn + v * c); }, depth + 1);
+      }
+    }
+  };
+  emit(main, (x, y) => V(x, y), 0);
+  if (!d.lines.length) throw new Error('В DXF не найдено линий');
   const xs = d.lines.map(p => p.x), ys = d.lines.map(p => p.y);
   const x0 = xs.reduce((a, b) => Math.min(a, b)), y0 = ys.reduce((a, b) => Math.min(a, b));
   const ext = Math.max(xs.reduce((a, b) => Math.max(a, b)) - x0, ys.reduce((a, b) => Math.max(a, b)) - y0);
@@ -589,7 +669,73 @@ function parseDxf(text) {
   return d;
 }
 
+// ---------- дополнительные проверки (только на сайте) ----------
+/** Окна (КЕО), аварийный свет, вертикальная освещённость, блики GR, засветка соседей. */
+function extras(scene, r) {
+  const a = scene.area, out = {}, sport = /класс (I|II|III)$/.test(a.norm) && !a.norm.startsWith('Дорога');
+  if (a.kind === 0 && a.windowArea > 0) {
+    const floor = planArea(a), o = outlineOf(a);
+    let walls = 0; o.forEach((p, i) => { walls += len(sub(o[(i + 1) % o.length], p)) * a.height; });
+    const win = Math.min(a.windowArea, walls), total = 2 * floor + walls;
+    const R = (floor * (a.rhoCeiling + a.rhoFloor) + (walls - win) * a.rhoWalls + win * .1) / total;
+    out.daylight = .7 * win * 65 / (total * (1 - R * R)); // средний КЕО по формуле BRE, %
+  }
+  // расчётные точки с шагом около метра
+  const points = [], nx = clamp(Math.ceil(a.length), 4, 40), ny = clamp(Math.ceil(a.width), 4, 30), o = outlineOf(a);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    const p = V((i + .5) * a.length / nx, (j + .5) * a.width / ny, a.workPlane);
+    if (isCalcPoint(a, p) && inside(o, p.x, p.y)) points.push(p);
+  }
+  if (a.emergencyEvery > 0 && a.fixtures.length && points.length) {
+    const lamps = a.fixtures.filter((f, i) => i % Math.round(a.emergencyEvery) === 0);
+    let min = Infinity, max = 0;
+    for (const p of points) {
+      let e = 0; for (const f of lamps) e += scene.direct(f, scene.find(f.luminaire), p, UP);
+      e *= a.maintenance * a.emergencyFlux / 100; // без отражений, как требует EN 1838
+      min = Math.min(min, e); max = Math.max(max, e);
+    }
+    const need = /Коридор|Лестница/.test(a.norm) ? 1 : .5;
+    out.emergency = { count: lamps.length, min, max, need, ok: min >= need && max <= 40 * min };
+  }
+  if (sport && a.fixtures.length && points.length) {
+    let sum = 0, min = Infinity, n = 0;
+    for (const dir of [V(1, 0), V(-1, 0), V(0, 1), V(0, -1)]) for (const p of points) {
+      const e = scene.illuminance(V(p.x, p.y, 1.5), dir); sum += e; n++; min = Math.min(min, e);
+    }
+    out.vertical = { average: sum / n, min };
+  }
+  if (sport && a.kind === 1 && a.fixtures.length) {
+    const veil = .035 * .2 * r.average / Math.PI; // яркость поля, отражение покрытия 0.2
+    let gr = 0;
+    for (const fx of [.1, .3, .5, .7, .9]) for (const fy of [.2, .5, .8]) for (let k = 0; k < 8; k++) {
+      const eye = V(fx * a.length, fy * a.width, 1.5), g = k * Math.PI / 4, view = norm(V(Math.cos(g), Math.sin(g), -Math.tan(2 / DEG)));
+      let lv = 0;
+      for (const f of a.fixtures) {
+        const dir = norm(sub(f.position, eye)), theta = Math.acos(clamp(dot(dir, view), -1, 1)) * DEG;
+        if (theta > 60) continue;
+        lv += 10 * scene.direct(f, scene.find(f.luminaire), eye, view) * a.maintenance / Math.max(1.5, theta) ** 2;
+      }
+      if (lv > 0 && veil > 0) gr = Math.max(gr, 27 + 24 * Math.log10(lv / Math.pow(veil, .9)));
+    }
+    const limit = /III$/.test(a.norm) ? 55 : 50;
+    out.glare = { gr, limit, ok: gr <= limit };
+  }
+  if (a.kind === 1 && a.neighborDist > 0 && a.fixtures.length) {
+    const D = a.neighborDist, L = a.length, W = a.width;
+    let max = 0;
+    for (let i = 0; i <= 10; i++) for (const z of [1.5, 4, 8]) {
+      const t = i / 10;
+      for (const [p, n] of [[V(t * L, -D, z), V(0, 1)], [V(t * L, W + D, z), V(0, -1)], [V(-D, t * W, z), V(1, 0)], [V(L + D, t * W, z), V(-1, 0)]]) {
+        let e = 0; for (const f of a.fixtures) e += scene.direct(f, scene.find(f.luminaire), p, n);
+        max = Math.max(max, e); // без коэффициента эксплуатации: новые светильники
+      }
+    }
+    out.neighbor = max;
+  }
+  return out;
+}
+
 const LC = { V, add, sub, mul, len, norm, outlineOf, signedArea, planArea, inside, ceilingAt, ceilingNormal, setOutline, selfIntersects,
-  intensity, samples, parsePhotometry, Scene, grid, autoPlace, tryLuminaire, mounts, NORMS, applyNorm, createArea, parseDxf };
+  intensity, samples, parsePhotometry, Scene, grid, autoPlace, tryLuminaire, mounts, extras, NORMS, applyNorm, createArea, parseDxf };
 if (typeof module !== 'undefined') module.exports = LC; else root.LC = LC;
 })(this);

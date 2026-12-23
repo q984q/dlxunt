@@ -2,7 +2,8 @@
 const LC = require('../docs/core.js');
 const expected = require('fs').readFileSync(0, 'utf8').split('\n').filter(l => l.includes('|'));
 const lib = LC.samples();
-const areas = LC.NORMS.map(LC.createArea);
+// дороги и парковки есть только на сайте - сверять не с чем
+const areas = LC.NORMS.filter(n => !/^(Парковка|Дорога)/.test(n.name)).map(LC.createArea);
 const shape = LC.createArea(LC.NORMS[0]);
 const V = LC.V;
 LC.setOutline(shape, [V(0, 0), V(12, 0), V(12, 4), V(4, 4), V(4, 10), V(0, 10)]);

@@ -51,9 +51,9 @@ check('изменение размеров пересчитывает', await ev
 await click('[data-tab=project]'); await set('[data-pr=client]', 'ТОО <Тест>'); await click('[data-tab=plan]'); await click('[data-tab=project]');
 check('данные заказчика сохраняются', await ev('document.querySelector("[data-pr=client]").value === "ТОО <Тест>"'));
 
-await click('[data-tab=catalog]'); await upload('[data-act=ies]', path.join(dir, 'test.ies')); await wait('library.length === 7');
+await click('[data-tab=catalog]'); await upload('[data-act=ies]', path.join(dir, 'test.ies')); await wait('library.length === 8');
 check('загрузка IES', await ev('A().luminaire === "test.ies"'));
-await set('[data-price="6"]', '12000');
+await set('[data-price="7"]', '12000');
 await click('[data-tab=plan]'); await idle();
 await click('[data-act=pick]'); await wait('!!picks && !busy', 90000);
 const n = await ev('picks.length');
@@ -122,7 +122,7 @@ fs.writeFileSync(path.join(dir, 'price.csv'), 'Тест: панель 600x600, 3
 await upload('[data-act=prices]', path.join(dir, 'price.csv')); await wait('priceOf("Тест: панель 600x600, 36 Вт") === 15000');
 check('прайс из CSV', await ev('catalog().items["Тест: панель 600x600, 36 Вт"].article === "P-36"'));
 await click('#new'); await idle();
-check('каталог переходит в новый проект', await ev('library.length === 7 && priceOf("Тест: панель 600x600, 36 Вт") === 15000'));
+check('каталог переходит в новый проект', await ev('library.length === 8 && priceOf("Тест: панель 600x600, 36 Вт") === 15000'));
 await click('[data-tab=plan]'); await click('[data-act=auto]'); await wait('!busy && A().fixtures.length > 0'); await idle();
 await click('[data-tab=offer]');
 for (const [k, v] of [['company', 'Свет <b>'], ['install', '2000'], ['discount', '10'], ['oldKw', '1'], ['tariff', '30']]) await set(`[data-of=${k}]`, v);
@@ -134,6 +134,30 @@ await shot('7-offer');
 const link = await ev('projectLink()');
 await click('#new'); await idle(); await pg.evaluate(l => { location.hash = l.split('#')[1]; }, link); await wait('project.offer && project.offer.install === 2000');
 check('ссылка на проект', await ev(`A().fixtures.length === ${lamps} && location.hash === ''`), link.length + ' символов');
+await pg.setViewport({ width: 1366, height: 800 }); await click('[data-tab=plan]');
+const add = async n => { await set('#add', await ev(`String(LC.NORMS.findIndex(x => x.name === ${JSON.stringify(n)}))`)); await idle(); };
+const place = async () => { await click('[data-act=auto]'); await wait('!busy && A().fixtures.length > 0', 90000); await idle(); };
+await add('Дорога / двор, класс P2'); await place();
+check('дорога: опоры вдоль', await ev('current().result.ok'), await ev('A().fixtures.length + " опор, " + current().result.average.toFixed(1) + " лк"'));
+await set('[data-p=neighborDist]', '15'); await idle();
+check('засветка соседей', await ev('current().extra.neighbor > 0'), await ev('current().extra.neighbor.toFixed(1) + " лк"'));
+await click('[data-v="3dlux"]'); await shot('8-road'); await click('[data-v=plan]');
+await add('Парковка, среднее движение'); await place();
+check('парковка', await ev('current().result.ok'), await ev('A().fixtures.length + " шт"'));
+await add('Футбол, класс III'); await place();
+check('спорт: Ev и GR', await ev('current().extra.vertical.average > 0 && current().extra.glare.gr > 10 && current().extra.glare.gr < 90'), await ev('"GR " + current().extra.glare.gr.toFixed(1) + ", Ev " + current().extra.vertical.average.toFixed(0)'));
+await add('Склад'); await set('#furn', 'racks'); await idle(); await place();
+check('ряды стеллажей', await ev('A().obstacles.length >= 2 && current().result.objects.length > 0'), await ev('A().obstacles.length + " ряда, " + A().fixtures.length + " светильников"'));
+await set('[data-p=emergencyEvery]', '2'); await set('[data-p=windowArea]', '20'); await idle();
+check('аварийный свет и окна', await ev('current().extra.emergency.count > 0 && current().extra.daylight > 0'), await ev('"Emin " + current().extra.emergency.min.toFixed(2) + " лк, КЕО " + current().extra.daylight.toFixed(1)'));
+for (const [v, name] of [['3', 'арочная'], ['4', 'вальмовая']]) {
+  await set('[data-p=roof]', v); await idle();
+  check(name + ' крыша', await ev('current().result.average > 0 && LC.ceilingAt(A(), A().length / 2, A().width / 2) === A().ridgeHeight && LC.ceilingAt(A(), 0, 0) === A().height'));
+}
+await click('[data-v="3dlux"]'); await shot('9-hip');
+check('DXF: блоки и дуги', await ev(`(() => { const dxf = ['0','SECTION','2','BLOCKS','0','BLOCK','2','B','10','0','20','0','0','LINE','10','0','20','0','11','1','21','0','0','ENDBLK','0','ENDSEC','0','SECTION','2','ENTITIES','0','INSERT','2','B','10','5','20','5','41','2','50','90','0','ARC','10','0','20','0','40','3','50','0','51','90','0','ENDSEC','0','EOF'].join('\\n'); const d = LC.parseDxf(dxf); return d.lines.length === 14 && Math.abs(d.lines[0].y - d.lines[1].y + 2) < 1e-9; })()`));
+await click('[data-tab=report]');
+check('отчёт с дополнительными проверками', await ev('/Аварийный свет/.test(document.querySelector("#page").innerText) && /GR/.test(document.querySelector("#page").innerText) && !/NaN|undefined/.test(document.querySelector("#page").innerText)'));
 check('номер версии на странице', await ev('document.querySelector("#ver").textContent === "v" + VERSION') && JSON.parse(fs.readFileSync(new URL('../docs/version.json', import.meta.url))).version === await ev('VERSION'));
 check('нет ошибок в консоли', errors.length === 0, errors.join(' | '));
 console.log(failed ? 'Ошибок: ' + failed : 'Все проверки пройдены');

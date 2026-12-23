@@ -76,7 +76,7 @@ function compute(a) {
   let entry;
   try {
     const scene = new LC.Scene(a, library), result = scene.calculate();
-    entry = { scene, result, mesh: null };
+    entry = { scene, result, mesh: null, extra: LC.extras(scene, result) };
   } catch (e) { entry = { error: e.message }; }
   if (cache.size > 30) cache.delete(cache.keys().next().value);
   cache.set(key, entry);
@@ -122,10 +122,11 @@ const shade = (e, a, base) => `rgb(${base.map(c => Math.round(c * clamp(Math.pow
 const W = () => cv.clientWidth, H = () => cv.clientHeight;
 const toS = p => [W() / 2 + (p.x - cam.x) * cam.k, H() / 2 - (p.y - cam.y) * cam.k];
 const toW = (x, y) => V((x - W() / 2) / cam.k + cam.x, -(y - H() / 2) / cam.k + cam.y);
+const FURNITURE = [['Стол', 1.6, .8, .75], ['Шкаф', 1, .5, 2], ['Стеллаж', 6, 1.1, 4], ['Станок', 2, 1.2, 1.5], ['Колонна', .4, .4, 99], ['Перегородка', 4, .1, 2]];
 function fit() {
   const a = A(), u = a.underlay;
   let x0 = 0, y0 = 0, x1 = a.length, y1 = a.width;
-  if (a.layout === 2) { y0 -= a.mastOffset; y1 += a.mastOffset; }
+  if (a.layout >= 2) { y0 -= a.mastOffset; y1 += a.mastOffset; }
   if (u.image) { x0 = Math.min(x0, u.offset.x); y0 = Math.min(y0, u.offset.y); x1 = Math.max(x1, u.offset.x + u.w * u.mpp); y1 = Math.max(y1, u.offset.y + u.h * u.mpp); }
   for (const p of u.lines) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
   cam = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, k: clamp(Math.min(W() / (x1 - x0) * .82, H() / (y1 - y0) * .78), .5, 300) || 50 };
@@ -219,7 +220,7 @@ function draw3d() {
   faces.sort((p, q) => d(p) - d(q)).forEach(f => { g.globalAlpha = f.wall ? .7 : 1; poly(f.pts, f.fill); });
   g.globalAlpha = 1;
   g.strokeStyle = '#ffb020'; path(LC.outlineOf(a).map(P)); g.stroke();
-  if (a.layout === 2) for (const mt of LC.mounts(a)) { g.strokeStyle = '#aab3c4'; g.lineWidth = 3; g.beginPath(); g.moveTo(...P(V(mt.x, mt.y))); g.lineTo(...P(mt)); g.stroke(); g.lineWidth = 1; }
+  if (a.layout >= 2) for (const mt of a.layout === 2 ? LC.mounts(a) : a.fixtures.map(f => f.position)) { g.strokeStyle = '#aab3c4'; g.lineWidth = 3; g.beginPath(); g.moveTo(...P(V(mt.x, mt.y))); g.lineTo(...P(mt)); g.stroke(); g.lineWidth = 1; }
   a.fixtures.forEach((f, k) => dotAt(P(f.position), sel?.[0] === 'lamp' && sel[1] === k ? 7 : 4, sel?.[0] === 'lamp' && sel[1] === k ? '#ff4fd8' : '#fff3c4'));
 }
 
@@ -272,9 +273,12 @@ function props(a, entry) {
     <button class="main" data-act="auto">⚡ Расставить по нормам</button><button class="main" data-act="pick">Подобрать оборудование</button><button class="wide" data-act="clear">Убрать все светильники</button>
     <h4>Помещение</h4><div class="row">Название<input data-p="name" value="${esc(a.name)}"></div>${select('Назначение', 'norm', LC.NORMS.map(n => [n.name, n.name]), a.norm)}
     ${a.outline.length ? '<p class="hint">Контур задан чертежом.</p><button class="wide" data-act="rectangle">Сделать прямоугольным</button>' : input('Длина, м', 'length', a.length) + input('Ширина, м', 'width', a.width)}
-    ${a.kind === 0 ? input('Высота, м', 'height', a.height) + select('Крыша', 'roof', [[0, 'Плоская'], [1, 'Односкатная'], [2, 'Двускатная']], a.roof) + (a.roof ? input('Верх крыши, м', 'ridgeHeight', a.ridgeHeight) : '') : ''}
+    ${a.kind === 0 ? input('Высота, м', 'height', a.height) + select('Крыша', 'roof', [[0, 'Плоская'], [1, 'Односкатная'], [2, 'Двускатная'], [3, 'Арочная'], [4, 'Вальмовая']], a.roof) + (a.roof ? input('Верх крыши, м', 'ridgeHeight', a.ridgeHeight) : '') : ''}
     ${input('Подвес, м', 'mountHeight', a.mountHeight)}${input('Расч. плоскость, м', 'workPlane', a.workPlane, .05)}${input('Коэф. эксплуатации', 'maintenance', a.maintenance, .05)}
-    ${a.layout === 2 ? input('Мачт, шт.', 'masts', a.masts, 2) + input('Вынос мачт, м', 'mastOffset', a.mastOffset, 1) : ''}
+    ${a.layout === 2 ? input('Мачт, шт.', 'masts', a.masts, 2) + input('Вынос мачт, м', 'mastOffset', a.mastOffset, 1) : ''}${a.layout === 3 ? input('Опора от края, м', 'mastOffset', a.mastOffset, .5) : ''}
+    <h4>Мебель и стеллажи</h4><select class="wide" id="furn"><option value="">+ Поставить…</option>${FURNITURE.map((f, i) => `<option value="${i}">${f[0]}</option>`).join('')}<option value="racks">Ряды стеллажей по всему помещению</option></select>
+    <h4>Дополнительные проверки</h4>${a.kind === 0 ? input('Площадь окон, м²', 'windowArea', a.windowArea, 1) : input('До соседей, м', 'neighborDist', a.neighborDist, 5)}${input('Аварийный: каждый N-й', 'emergencyEvery', a.emergencyEvery, 1)}${a.emergencyEvery ? input('Поток в аварии, %', 'emergencyFlux', a.emergencyFlux, 5) : ''}
+    ${extraHtml(entry?.extra)}
     <h4>Требования</h4>${input('Em, лк', 'targetLux', a.targetLux, 10)}${input('U0', 'minUniformity', a.minUniformity, .05)}${a.kind === 0 ? input('UGR (0 — нет)', 'maxUgr', a.maxUgr, 1) + '<h4>Отражение</h4>' + input('Потолок', 'rhoCeiling', a.rhoCeiling, .05) + input('Стены', 'rhoWalls', a.rhoWalls, .05) + input('Пол', 'rhoFloor', a.rhoFloor, .05) : ''}
     <h4>Чертёж</h4><button class="wide" data-act="plan">План PNG/JPG</button><button class="wide" data-act="dxf">Чертёж DXF</button>
     ${a.underlay.image ? '<button class="wide" data-act="rescale">Задать масштаб плана</button>' : ''}${a.underlay.image || a.underlay.lines.length ? '<button class="wide" data-act="noplan">Убрать чертёж</button><p class="hint">Для следующей комнаты с этого чертежа нажмите «Копировать» и обведите её.</p>' : ''}
@@ -282,6 +286,17 @@ function props(a, entry) {
   }
   $('#props').innerHTML = h;
 }
+function extraRows(x) {
+  if (!x) return [];
+  const rows = [];
+  if (x.daylight) rows.push(['Дневной свет, КЕО (оценка)', fmt(x.daylight, 1) + ' %']);
+  if (x.emergency) rows.push([`Аварийный свет (${x.emergency.count} шт.), Emin ≥ ${fmt(x.emergency.need, 1)} лк`, fmt(x.emergency.min, 2) + ' лк', x.emergency.ok]);
+  if (x.vertical) rows.push(['Вертикальная Ev на 1,5 м, сред. / мин.', `${fmt(x.vertical.average)} / ${fmt(x.vertical.min)} лк`]);
+  if (x.glare) rows.push([`Блики GR (оценка), до ${x.glare.limit}`, fmt(x.glare.gr, 1), x.glare.ok]);
+  if (x.neighbor !== undefined) rows.push(['Свет у соседей, макс. (город: до 10 лк)', fmt(x.neighbor, 1) + ' лк', x.neighbor <= 10]);
+  return rows;
+}
+const extraHtml = x => extraRows(x).map(([k, v, ok]) => `<div class="row">${k}<b class="${ok === undefined ? '' : ok ? 'ok' : 'no'}">${v}</b></div>`).join('');
 function footer(a, entry) {
   const r = entry?.result;
   if (!r) { $('#res').innerHTML = `<div class="stat"><small>Результат</small><strong class="${entry?.error ? 'no' : ''}">${esc(entry?.error || 'Считаю…')}</strong></div>`; return; }
@@ -305,7 +320,7 @@ function page() {
   if (tab === 'report') p.innerHTML = report();
 }
 function planSvg(a, r) {
-  const pad = a.layout === 2 ? a.mastOffset + 1 : .3, w = a.length + 2 * pad, h = a.width + 2 * pad, k = 640 / Math.max(w, h * 1.4);
+  const pad = a.layout >= 2 ? a.mastOffset + 1 : .3, w = a.length + 2 * pad, h = a.width + 2 * pad, k = 640 / Math.max(w, h * 1.4);
   const X = x => ((x + pad) * k).toFixed(1), Y = y => ((h - y - pad) * k).toFixed(1);
   let s = `<svg width="${(w * k).toFixed(0)}" height="${(h * k).toFixed(0)}" style="max-width:100%;height:auto;background:#fff" viewBox="0 0 ${(w * k).toFixed(0)} ${(h * k).toFixed(0)}">`;
   for (let j = 0; j < r.ny; j++) for (let i = 0; i < r.nx; i++) { const e = r.lux[j * r.nx + i]; if (isNaN(e)) continue; s += `<rect x="${X(r.x0 + i * r.dx)}" y="${Y(r.y0 + (j + 1) * r.dy)}" width="${(r.dx * k + .5).toFixed(1)}" height="${(r.dy * k + .5).toFixed(1)}" fill="${color(e / (a.targetLux * 1.5))}"/>`; }
@@ -325,6 +340,7 @@ function report() {
     const row = (n, v, norm, ok) => `<tr><td>${n}</td><td class="${ok ? 'ok' : 'no'}">${ok ? 'да' : 'НЕТ'} · ${v}</td><td>${norm}</td></tr>`;
     body += `<h3 style="margin-top:24px">${esc(a.name)}</h3><p>${fmt(a.length, 2)} × ${fmt(a.width, 2)} м, площадь ${fmt(LC.planArea(a), 1)} м², подвес ${fmt(a.mountHeight, 2)} м, плоскость ${fmt(a.workPlane, 2)} м, коэф. эксплуатации ${a.maintenance}</p>
     <table><tr><th>Показатель</th><th>Расчёт</th><th>Требование</th></tr>${row('Em, лк', fmt(r.average), '≥ ' + a.targetLux, r.luxOk)}${row('U0', fmt(r.uniformity, 2), '≥ ' + a.minUniformity, r.uniformityOk)}${a.maxUgr > 0 && a.kind === 0 ? row('UGR (оценка)', fmt(r.ugr, 1), '≤ ' + a.maxUgr, r.ugrOk) : ''}</table>
+    ${extraRows(e.extra).length ? `<table><tr><th>Дополнительно</th><th>Значение</th></tr>${extraRows(e.extra).map(([k, v, ok]) => `<tr><td>${k}</td><td class="${ok === undefined ? '' : ok ? 'ok' : 'no'}">${v}${ok === false ? ' — не соответствует' : ''}</td></tr>`).join('')}</table>` : ''}
     ${planSvg(a, r)}<p class="hint">Цветом показана расчётная зона (с отступом от стен, где он предусмотрен нормой).</p><p>Emin ${fmt(r.min)} лк, Emax ${fmt(r.max)} лк, ${a.fixtures.length} шт., ${fmt(r.watts / 1000, 2)} кВт</p>
     ${r.objects.length ? `<table><tr><th>Поверхность объекта</th><th>Em, лк</th><th>Emin</th></tr>${r.objects.map(o => `<tr><td>${esc(o.name)}</td><td>${fmt(o.average)}</td><td>${fmt(o.min)}</td></tr>`).join('')}</table>` : ''}
     <details><summary>Координаты и прицелы (${a.fixtures.length})</summary><table><tr><th>№</th><th>Тип</th><th>X; Y; Z</th><th>Прицел X; Y</th></tr>${a.fixtures.map((f, i) => `<tr><td>${i + 1}</td><td>${esc(f.luminaire)}</td><td>${[f.position.x, f.position.y, f.position.z].map(v => fmt(v, 2)).join('; ')}</td><td>${fmt(f.aim.x, 2)}; ${fmt(f.aim.y, 2)}</td></tr>`).join('')}</table></details>`;
@@ -583,12 +599,27 @@ document.addEventListener('change', e => {
   if (d.price != null) { remember(); const name = library[+d.price].name, price = Math.max(0, +t.value || 0); project.prices[name] = price; saveCatalog(c => c.items[name] = { ...c.items[name], price }); return changed(); }
   if (d.article != null) { const name = library[+d.article].name; saveCatalog(c => c.items[name] = { price: 0, ...c.items[name], article: t.value }); return ui(); }
   if (d.of) return setOffer(d.of, typeof OFFER[d.of] === 'number' ? Math.max(0, +t.value || 0) : t.value);
+  if (t.id === 'furn') {
+    if (t.value === '') return;
+    remember(); const a = A(), box = (name, x, y, w, d2, h) => a.obstacles.push({ name: name + ' ' + (a.obstacles.length + 1), min: V(x, y, 0), max: V(x + w, y + d2, h) });
+    if (t.value === 'racks') {
+      const depth = 1.1, aisle = 3, rows = Math.floor((a.width - aisle) / (depth + aisle)), h = Math.max(1, Math.min(4, a.mountHeight - 1.5));
+      if (rows < 1 || a.length < 4) { past.pop(); say('Помещение слишком мало для стеллажей с проходами 3 м'); return ui(); }
+      for (let i = 0; i < Math.min(rows, 12); i++) box('Стеллаж', 1.5, aisle + i * (depth + aisle), a.length - 3, depth, h);
+      say('Стеллажи поставлены рядами с проходами 3 м. Теперь нажмите «Расставить по нормам».');
+    } else {
+      const [name, w, d2, h] = FURNITURE[+t.value];
+      box(name, Math.max(0, (a.length - w) / 2), Math.max(0, (a.width - d2) / 2), w, d2, Math.min(h, a.kind ? 10 : a.height));
+      sel = ['obj', a.obstacles.length - 1]; tool = 'select'; say('Объект в центре: перетащите его на место.');
+    }
+    return changed();
+  }
   if (!d.p) return;
   const a = A(), keys = d.p.split('.'), key = keys.pop(), target = keys.reduce((o, k) => o[k], a);
   let value = t.value;
   if (d.p === 'norm') { remember(); const n = LC.NORMS.find(n => n.name === value); LC.applyNorm(a, n); return changed(); }
   if (typeof target[key] === 'number') {
-    const limits = { length: [1, 300], width: [1, 300], height: [2, 60], ridgeHeight: [a.height, 80], mountHeight: [1, 80], workPlane: [0, 5], maintenance: [.3, 1], masts: [4, 12], mastOffset: [0, 40], targetLux: [1, 5000], minUniformity: [0, .9], maxUgr: [0, 40], rhoCeiling: [0, .9], rhoWalls: [0, .9], rhoFloor: [0, .9], roof: [0, 2] };
+    const limits = { length: [1, 300], width: [1, 300], height: [2, 60], ridgeHeight: [a.height, 80], mountHeight: [1, 80], workPlane: [0, 5], maintenance: [.3, 1], masts: [4, 12], mastOffset: [0, 40], targetLux: [1, 5000], minUniformity: [0, .9], maxUgr: [0, 40], rhoCeiling: [0, .9], rhoWalls: [0, .9], rhoFloor: [0, .9], roof: [0, 4], windowArea: [0, 10000], emergencyEvery: [0, 50], emergencyFlux: [1, 100], neighborDist: [0, 500] };
     const [lo, hi] = limits[d.p] || [-500, 1000];
     if (value === '' || !isFinite(+value)) return ui();
     value = clamp(+value, lo, hi);
