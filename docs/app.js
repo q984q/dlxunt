@@ -562,6 +562,21 @@ addEventListener('keydown', e => {
 });
 addEventListener('resize', draw);
 
+// ---------- версия ----------
+$('#ver').textContent = 'v' + VERSION;
+$('#ver').onclick = () => say('Что нового:\n' + CHANGES.map(([v, t]) => v + ' — ' + t).join('\n'));
+async function checkUpdate() {
+  if (!location.protocol.startsWith('http')) return;
+  try {
+    const latest = (await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json()).version;
+    if (latest === VERSION || !/^[\d.]+$/.test(latest)) return;
+    $('#update').innerHTML = `<button>Вышла версия ${latest} — обновить</button>`;
+    $('#update').style.display = 'block';
+    $('#update').onclick = () => { store(); location.replace(location.pathname + '?v=' + latest + location.hash); };
+  } catch (e) { /* нет сети - проверим позже */ }
+}
+checkUpdate(); setInterval(checkUpdate, 60000); addEventListener('focus', checkUpdate);
+
 try { const saved = localStorage.getItem(KEY); project = saved ? sanitize(JSON.parse(saved)) : fresh(); }
 catch (e) { project = fresh(); }
 loadLibrary(); ui(); fit();

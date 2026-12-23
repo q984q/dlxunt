@@ -117,6 +117,7 @@ check('проект проходит повторное открытие', await
 await pg.setViewport({ width: 390, height: 800, hasTouch: true }); await pg.reload(); await wait('!!project'); await idle(); await ev('fit()');
 check('экран телефона: чертёж во всю ширину', await ev('W() > 380 && document.documentElement.scrollWidth <= 391'));
 await shot('6-phone');
+check('номер версии на странице', await ev('document.querySelector("#ver").textContent === "v" + VERSION') && JSON.parse(fs.readFileSync(new URL('../docs/version.json', import.meta.url))).version === await ev('VERSION'));
 check('нет ошибок в консоли', errors.length === 0, errors.join(' | '));
 console.log(failed ? 'Ошибок: ' + failed : 'Все проверки пройдены');
 await b.close();

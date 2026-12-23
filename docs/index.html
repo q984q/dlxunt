@@ -42,6 +42,8 @@ footer{border-top:1px solid var(--line);border-bottom:0;gap:24px}
 .stat small{display:block;color:var(--mute)}.stat strong{font-size:17px}
 .ok{color:var(--ok)}.no{color:var(--no)}
 @media(max-width:900px){main{grid-template-columns:68px minmax(0,1fr) 230px}#tree{display:none}}
+#ver{color:var(--mute);font-size:12px;padding:1px 7px;margin-left:-8px}
+#update{position:fixed;right:12px;bottom:70px;z-index:9;display:none}#update button{background:var(--acc);color:#1b1300;font-weight:600;border:0;padding:10px 16px;box-shadow:0 4px 20px #000}
 @media screen and (max-width:700px){
  body{display:block;height:auto;overflow:auto}header,nav,footer{height:46px}footer{height:auto;padding:8px 12px;position:sticky;bottom:0;border-top:1px solid var(--line)}
  main{display:flex;flex-direction:column}#tools{flex-direction:row;border:0;justify-content:flex-start}#center{height:62vh;flex:none}
@@ -49,14 +51,14 @@ footer{border-top:1px solid var(--line);border-bottom:0;gap:24px}
 }
 @media print{
  body{display:block;height:auto;overflow:visible;background:#fff;color:#000}
- header,nav,footer,aside,#tools,#views,#help,#msg,canvas,.noprint{display:none!important}
+ header,nav,footer,aside,#update,#tools,#views,#help,#msg,canvas,.noprint{display:none!important}
  main{display:block}#page{position:static;overflow:visible;background:#fff}td,th{border-color:#999;color:#000}
 }
 </style>
 </head>
 <body>
 <header>
-  <b>LightCalc</b><input id="pname" size="18" aria-label="Название проекта">
+  <b>LightCalc</b><button id="ver" title="Что нового"></button><input id="pname" size="18" aria-label="Название проекта">
   <button id="new">Новый</button><button id="open">Открыть</button><button id="savef">Сохранить файл</button>
   <button id="undo" title="Ctrl+Z">↶ Отменить</button><button id="redo" title="Ctrl+Y">↷ Вернуть</button>
   <span class="sp"></span><span class="hint">Предварительный расчёт · сверяйте с DIALux</span>
@@ -75,7 +77,9 @@ footer{border-top:1px solid var(--line);border-bottom:0;gap:24px}
 </main>
 <footer id="res"></footer>
 <input type="file" id="file" hidden>
-<script src="core.js"></script>
-<script src="app.js"></script>
+<div id="update"></div>
+<script src="version.js?v=1.0.1"></script>
+<script src="core.js?v=1.0.1"></script>
+<script src="app.js?v=1.0.1"></script>
 </body>
 </html>
