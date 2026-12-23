@@ -74,6 +74,15 @@ namespace LightCalc
         public string luminaire = "";
         public List<Fixture> fixtures = new List<Fixture>();
         public List<Obstacle> obstacles = new List<Obstacle>();
+
+        /// <summary>Копия для пробной расстановки: свои светильники, остальное общее (не изменяется).</summary>
+        public Area Trial(string luminaireName)
+        {
+            var copy = (Area)MemberwiseClone();
+            copy.fixtures = new List<Fixture>();
+            copy.luminaire = luminaireName;
+            return copy;
+        }
     }
 
     [Serializable]
@@ -82,8 +91,29 @@ namespace LightCalc
         public string name = "Новый проект";
         public string client = "";
         public List<Area> areas = new List<Area>();
+        public List<Price> prices = new List<Price>();
+
+        public double PriceOf(string luminaire)
+        {
+            foreach (var p in prices)
+                if (p.luminaire == luminaire) return p.price;
+            return 0;
+        }
+
+        public void SetPrice(string luminaire, double value)
+        {
+            prices.RemoveAll(p => p.luminaire == luminaire);
+            prices.Add(new Price { luminaire = luminaire, price = value });
+        }
         /// <summary>Загруженные файлы IES/LDT хранятся в проекте, чтобы клиент видел те же расчёты.</summary>
         public List<PhotometryFile> files = new List<PhotometryFile>();
+    }
+
+    [Serializable]
+    public class Price
+    {
+        public string luminaire;
+        public double price; // тенге за штуку
     }
 
     [Serializable]

@@ -30,6 +30,10 @@ namespace LightCalc.App
         List<List<V3>> contours = new List<List<V3>>();
         double knownDistance = 5, boxHeight = 1;
         Vector3 pressedAt;
+        readonly List<Variant> variants = new List<Variant>();
+        bool choosingVariant, autoRecalculate = true;
+        float changedAt;
+        string progress = "";
 
         Area Current { get { return project.areas[areaIndex]; } }
         float Scale { get { return Mathf.Max(1, Screen.height / 800f); } }
@@ -69,6 +73,8 @@ namespace LightCalc.App
         {
             areaIndex = Mathf.Clamp(i, 0, project.areas.Count - 1);
             fixtureIndex = 0;
+            choosingVariant = false;
+            variants.Clear();
             inputs.Clear();
             tool = Tool.None;
             points.Clear();
@@ -77,6 +83,84 @@ namespace LightCalc.App
             result = null;
             view.Focus(Current);
             if (Current.fixtures.Count == 0) Run(true); else Run(false);
+        }
+
+        void MarkChanged()
+        {
+            stale = true;
+            changedAt = Time.unscaledTime;
+        }
+
+        IEnumerator SelectEquipment()
+        {
+            busy = true;
+            variants.Clear();
+            var area = Current;
+            for (int i = 0; i < library.Count; i++)
+            {
+                progress = "Подбираю: " + (i + 1) + " из " + library.Count + " - " + library[i].name;
+                yield return null;
+                yield return null;
+                try
+                {
+                    var v = Selector.Try(project, area, library[i], library);
+                    if (v != null) variants.Add(v);
+                }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+            Selector.Sort(variants);
+            progress = "";
+            choosingVariant = true;
+            busy = false;
+        }
+
+        IEnumerator CalculateAll()
+        {
+            busy = true;
+            int done = 0;
+            var failed = new List<string>();
+            foreach (var a in project.areas)
+            {
+                progress = "Считаю: " + a.name;
+                yield return null;
+                yield return null;
+                try
+                {
+                    var r = a.fixtures.Count == 0 ? Designer.AutoPlace(a, library) : new Scene(a, library).Calculate();
+                    if (r.Ok) done++; else failed.Add(a.name);
+                }
+                catch (Exception e) { failed.Add(a.name + " (" + e.Message + ")"); }
+            }
+            progress = "";
+            busy = false;
+            message = "Соответствуют нормам: " + done + " из " + project.areas.Count
+                + (failed.Count > 0 ? "\nНе проходят: " + string.Join(", ", failed.ToArray()) : "");
+            Run(false);
+        }
+
+        void VariantChooser()
+        {
+            Header("Подбор для: " + Current.name);
+            if (GUILayout.Button("Закрыть")) choosingVariant = false;
+            if (variants.Count == 0) GUILayout.Label("Ни один светильник не подходит по мощности. Загрузите другие IES/LDT.");
+            else GUILayout.Label("Сверху лучшие: по цене, а без цены - по мощности. Нажмите, чтобы применить.");
+            foreach (var v in variants)
+            {
+                var r = v.result;
+                var title = (r.Ok ? "Проходит: " : "НЕ проходит: ") + v.luminaire + "\n"
+                    + v.trial.fixtures.Count + " шт, " + (r.watts / 1000).ToString("0.00") + " кВт, " + r.average.ToString("0") + " лк, U0 " + r.uniformity.ToString("0.00")
+                    + (v.cost > 0 ? "\n" + v.cost.ToString("N0") + " тг" : "");
+                if (GUILayout.Button(title))
+                {
+                    Current.luminaire = v.luminaire;
+                    Current.fixtures = v.trial.fixtures;
+                    choosingVariant = false;
+                    message = "Применён: " + v.luminaire;
+                    inputs.Clear();
+                    fixtureIndex = 0;
+                    Run(false);
+                }
+            }
         }
 
         void Run(bool auto)
@@ -158,6 +242,12 @@ namespace LightCalc.App
         void Update()
         {
             view.panelWidth = PanelWidth * Scale;
+            // автоматический пересчёт через секунду после последней правки
+            if (autoRecalculate && stale && !busy && tool == Tool.None && !choosingVariant && Time.unscaledTime - changedAt > 1f)
+            {
+                stale = false;
+                Run(false);
+            }
             if (Input.GetMouseButtonDown(0)) pressedAt = Input.mousePosition;
             // щелчок - это отпускание без перетаскивания
             if (busy || !Input.GetMouseButtonUp(0) || Input.mousePosition.x <= view.panelWidth
@@ -244,7 +334,7 @@ namespace LightCalc.App
                     min = new V3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), 0),
                     max = new V3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), boxHeight)
                 });
-                stale = true;
+                MarkChanged();
             }
             StopTool();
         }
@@ -363,7 +453,7 @@ namespace LightCalc.App
             {
                 a.outline.Clear();
                 a.fixtures.Clear();
-                stale = true;
+                MarkChanged();
                 inputs.Clear();
                 Run(false);
             }
@@ -374,7 +464,7 @@ namespace LightCalc.App
             {
                 a.roof = roof;
                 if (a.ridgeHeight <= a.height) a.ridgeHeight = a.height + 1.5;
-                stale = true;
+                MarkChanged();
                 inputs.Clear();
             }
             if (a.roof != Roof.Flat) Number("Верх крыши, м", ref a.ridgeHeight, a.height, 60);
@@ -390,6 +480,7 @@ namespace LightCalc.App
             scroll = GUILayout.BeginScrollView(scroll);
             GUI.enabled = !busy;
             if (tool != Tool.None) ToolPanel();
+            else if (choosingVariant) VariantChooser();
             else if (choosingNorm) NormChooser();
             else if (choosingLum) LumChooser();
             else MainPanel();
@@ -421,7 +512,7 @@ namespace LightCalc.App
             GUILayout.EndHorizontal();
 
             var a = Current;
-            if (busy) GUILayout.Label("<b>Считаю...</b>", Rich());
+            if (busy) GUILayout.Label("<b>" + (progress.Length > 0 ? progress : "Считаю...") + "</b>", Rich());
             if (message.Length > 0) GUILayout.Label(message);
             Results();
 
@@ -460,8 +551,15 @@ namespace LightCalc.App
             Header("Светильник");
             if (GUILayout.Button(a.luminaire)) choosingLum = true;
             if (GUILayout.Button("Загрузить IES / LDT")) Files.Open(gameObject, "OnPhotometry", ".ies,.ldt");
+            double price = project.PriceOf(a.luminaire);
+            double before = price;
+            Number("Цена за шт., тг", ref price, 0, 100000000, "price" + a.luminaire);
+            if (price != before) project.SetPrice(a.luminaire, price);
+            if (GUILayout.Button("Подобрать оборудование", GUILayout.Height(34))) StartCoroutine(SelectEquipment());
             if (GUILayout.Button("Расставить и направить по нормам", GUILayout.Height(34))) Run(true);
             if (GUILayout.Button(stale ? "Пересчитать (есть изменения)" : "Пересчитать")) Run(false);
+            autoRecalculate = GUILayout.Toggle(autoRecalculate, " пересчитывать автоматически", GUI.skin.toggle);
+            if (project.areas.Count > 1 && GUILayout.Button("Рассчитать все помещения")) StartCoroutine(CalculateAll());
 
             FixtureEditor(a);
             Obstacles(a);
@@ -653,7 +751,7 @@ namespace LightCalc.App
             if (double.TryParse(typed.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= min && v <= max)
             {
                 value = v;
-                stale = true;
+                MarkChanged();
             }
         }
     }

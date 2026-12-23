@@ -46,9 +46,10 @@ namespace LightCalc
             Result best = null;
             List<Fixture> bestFixtures = null;
             double bestScore = double.MinValue;
+            int attempts = 0;
             foreach (var o in options)
             {
-                if (best != null && o[0] * o[1] > 2 * bestFixtures.Count + 20) break;
+                if (best != null && (o[0] * o[1] > 2 * bestFixtures.Count + 20 || attempts > 60)) break;
                 Result r = null;
                 // отступ крайнего ряда от стены в долях шага: 0.5 - обычная сетка, меньше - ярче края
                 foreach (var inset in insets)
@@ -65,6 +66,7 @@ namespace LightCalc
                         }
                     if (a.fixtures.Count == 0) continue;
                     r = scene.Calculate();
+                    attempts++;
                     if (r.luxOk && r.uniformityOk && r.ugrOk) return r;
                     double score = Math.Min(1, r.average / a.targetLux) * 10 + Math.Min(1, r.uniformity / a.minUniformity)
                         - (r.ugrOk ? 0 : 0.1) - 0.0001 * a.fixtures.Count;

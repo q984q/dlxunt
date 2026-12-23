@@ -74,7 +74,37 @@ namespace LightCalc
                 }
                 h.Append("</table></section>");
             }
+            Specification(h, project, library);
             return h.Append("</body></html>").ToString();
+        }
+
+        static void Specification(StringBuilder h, Project project, IList<Luminaire> library)
+        {
+            var count = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var a in project.areas)
+                foreach (var f in a.fixtures)
+                {
+                    int n;
+                    count.TryGetValue(f.luminaire, out n);
+                    count[f.luminaire] = n + 1;
+                }
+            h.Append("<section><h2>Спецификация оборудования</h2><table><tr><th>Светильник</th><th>Кол-во</th><th>Мощность, кВт</th><th>Цена, ₸</th><th>Сумма, ₸</th></tr>");
+            double total = 0, watts = 0;
+            bool missing = false;
+            foreach (var pair in count)
+            {
+                double w = 0;
+                foreach (var l in library) if (l.name == pair.Key) w = l.watts * pair.Value;
+                double price = project.PriceOf(pair.Key);
+                watts += w;
+                total += price * pair.Value;
+                missing |= price <= 0;
+                h.Append("<tr><td>").Append(Esc(pair.Key)).Append("</td><td>").Append(pair.Value).Append("</td><td>").Append(N(w / 1000, "0.00"))
+                 .Append("</td><td>").Append(price > 0 ? N(price) : "—").Append("</td><td>").Append(price > 0 ? N(price * pair.Value) : "—").Append("</td></tr>");
+            }
+            h.Append("<tr><th>Итого</th><th></th><th>").Append(N(watts / 1000, "0.00")).Append("</th><th></th><th>").Append(N(total)).Append("</th></tr></table>");
+            if (missing) h.Append("<p class=\"no\">Не для всех позиций указана цена: итоговая сумма неполная.</p>");
+            h.Append("<p>Только светильники. Опоры, кабель, управление и монтаж не включены.</p></section>");
         }
 
         static void Row(StringBuilder h, string name, string value, string norm, bool ok)

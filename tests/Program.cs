@@ -120,7 +120,33 @@ static class Program
             Check("автоподбор: " + n.name, r.Ok,
                 $"Em={r.average:0}/{n.lux} U0={r.uniformity:0.00}/{n.uniformity} UGR={r.ugr:0.0}/{n.ugr} шт={area.fixtures.Count} {r.watts / 1000:0.0}кВт {w.ElapsedMilliseconds}мс");
         }
+        // подбор оборудования
+        var office = Norms.CreateArea(Norms.All[0]);
+        var shop = new Project();
+        shop.SetPrice(lib[0].name, 15000);
+        var variants = new List<Variant>();
+        var timer = Stopwatch.StartNew();
+        foreach (var l in lib)
+        {
+            var v = Selector.Try(shop, office, l, lib);
+            if (v != null) variants.Add(v);
+        }
+        Selector.Sort(variants);
+        Check("подбор: есть подходящие варианты", variants.Count >= 2 && variants[0].result.Ok, $"вариантов {variants.Count}, лучший {variants[0].luminaire}, {timer.ElapsedMilliseconds}мс");
+        Check("подбор: исходное помещение не изменено", office.fixtures.Count == 0 && office.luminaire == lib[0].name);
+        var priced = variants.First(v => v.luminaire == lib[0].name);
+        Near("подбор: стоимость = цена x количество", priced.cost, 15000 * priced.trial.fixtures.Count, 1e-9);
+        foreach (var n in Norms.All)
+        {
+            var target = Norms.CreateArea(n);
+            var clock = Stopwatch.StartNew();
+            int ok = lib.Select(l => Selector.Try(shop, target, l, lib)).Count(v => v != null && v.result.Ok);
+            Check("подбор для: " + n.name, ok > 0, $"подходит {ok}, {clock.ElapsedMilliseconds}мс");
+        }
+        project.SetPrice(lib[0].name, 15000);
+
         var html = Report.Html(project, lib);
+        Check("отчёт: спецификация", html.Contains("Спецификация оборудования"));
         Check("отчёт строится", html.Contains("</html>") && !html.Contains("NaN"), html.Length + " символов");
 
         Console.WriteLine(failed == 0 ? "Все проверки пройдены" : "Ошибок: " + failed);
